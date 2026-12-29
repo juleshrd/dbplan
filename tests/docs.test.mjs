@@ -1,0 +1,263 @@
+// Docs test: the documentation matches the code.
+//
+// Checks:
+//   - every relative link and image in README.md and docs/*.md exists
+//     (missing images fail the test like any other missing file);
+//   - every script, option and check id named in the docs exists in the code,
+//     and every check id in the code is documented;
+//   - versions agree (README badge, package.json, both plugin.json files,
+//     DBPLAN_VERSION in plan.mjs);
+//   - no em dash in README.md or docs/*.md.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const DOCS = join(REPO, 'docs');
+
+function readText(path) {
+  return readFileSync(path, 'utf-8');
+}
+
+// ---------------------------------------------------------------------------
+// collect the markdown files
+// ---------------------------------------------------------------------------
+
+function markdownFiles() {
+  const out = [join(REPO, 'README.md')];
+  for (const f of readdirSync(DOCS)) {
+    if (f.endsWith('.md')) out.push(join(DOCS, f));
+  }
+  return out.sort();
+}
+
+// ---------------------------------------------------------------------------
+// links and images
+// ---------------------------------------------------------------------------
+
+function extractLinks(text, file) {
+  const out = [];
+  // markdown links: [text](url)
+  const mdRe = /\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  let m;
+  while ((m = mdRe.exec(text)) !== null) {
+    out.push({ url: m[1], file, kind: 'link' });
+  }
+  // html img src
+  const imgRe = /<img[^>]+src="([^"]+)"/g;
+  while ((m = imgRe.exec(text)) !== null) {
+    out.push({ url: m[1], file, kind: 'image' });
+  }
+  // html picture source srcset
+  const srcRe = /<source[^>]+srcset="([^"]+)"/g;
+  while ((m = srcRe.exec(text)) !== null) {
+    out.push({ url: m[1], file, kind: 'image' });
+  }
+  return out;
+}
+
+function isExternal(url) {
+  return /^(https?:|mailto:|#|\/\/)/.test(url);
+}
+
+test('every relative link and image exists', () => {
+  const missing = [];
+  for (const file of markdownFiles()) {
+    const text = readText(file);
+    const dir = dirname(file);
+    for (const { url, kind } of extractLinks(text, file)) {
+      if (isExternal(url)) continue;
+      // strip anchor
+      const path = url.split('#')[0];
+      if (!path) continue;
+      const full = resolve(dir, path);
+      if (!existsSync(full)) {
+        missing.push(`${relative(REPO, file)}: ${kind} "${url}" does not exist`);
+      }
+    }
+  }
+  assert.deepEqual(missing, [], 'every relative link and image must exist');
+});
+
+// ---------------------------------------------------------------------------
+// scripts and options named in the docs exist in the code
+// ---------------------------------------------------------------------------
+
+const SCRIPTS_DIR = join(REPO, 'skills/dbplan/scripts');
+
+function scriptNames() {
+  return readdirSync(SCRIPTS_DIR).filter((f) => f.endsWith('.mjs'));
+}
+
+test('every script named in the docs exists', () => {
+  const existing = new Set(scriptNames());
+  const problems = [];
+  for (const file of markdownFiles()) {
+    const text = readText(file);
+    const re = /scripts\/([a-z]+\.mjs)/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (!existing.has(m[1])) problems.push(`${relative(REPO, file)}: names scripts/${m[1]}, which does not exist`);
+    }
+    // also dbplan/serve.mjs and dbplan/query.mjs (copies of assets)
+    const assetRe = /dbplan\/(serve|query)\.mjs/g;
+    while ((m = assetRe.exec(text)) !== null) {
+      const asset = join(REPO, 'skills/dbplan/assets', `${m[1]}.mjs`);
+      if (!existsSync(asset)) problems.push(`${relative(REPO, file)}: names dbplan/${m[1]}.mjs, but the asset is missing`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('every option named in the docs exists in the scripts', () => {
+  // collect all --options from the scripts' --help output and source
+  const knownOptions = new Set();
+  for (const f of scriptNames()) {
+    const text = readText(join(SCRIPTS_DIR, f));
+    const re = /--([a-z][a-z-]*)/g;
+    let m;
+    while ((m = re.exec(text)) !== null) knownOptions.add(m[1]);
+  }
+  // also serve.mjs and query.mjs assets
+  for (const f of ['serve.mjs', 'query.mjs']) {
+    const text = readText(join(REPO, 'skills/dbplan/assets', f));
+    const re = /--([a-z][a-z-]*)/g;
+    let m;
+    while ((m = re.exec(text)) !== null) knownOptions.add(m[1]);
+  }
+  // options the docs mention
+  const docOptions = new Set();
+  for (const file of markdownFiles()) {
+    const text = readText(file);
+    const re = /--([a-z][a-z-]*)/g;
+    let m;
+    while ((m = re.exec(text)) !== null) docOptions.add(m[1]);
+  }
+  // Options from other tools mentioned in the docs (claude, codex, git, npm,
+  // demo/make.mjs) are not dbplan script options and are skipped.
+  const IGNORE = new Set([
+    'E2%89%A518', 'http', 'https',
+    'marketplace', 'test', 'out',
+    'version', 'help',
+    'porcelain', 'since', 'max-count', 'name-only', 'format', 'is-inside-work-tree',
+    'ls-files', 'rev-parse', 'global', 'add', 'rm', 'cached', 'r', 'depth', 'branch',
+    'strict-mcp-config', 'mcp-config', 'allowedTools', 'disallowedTools',
+    'output-format', 'verbose', 'sandbox', 'skip-git-repo-check', 'ephemeral',
+    'color', 'prompt-file', 'output', 'enabled-tools',
+  ]);
+  const problems = [];
+  for (const opt of docOptions) {
+    if (IGNORE.has(opt)) continue;
+    if (!knownOptions.has(opt)) {
+      // could be a generic flag like --version or --help in a git command
+      if (['version', 'help', 'json', 'stop', 'porcelain', 'since', 'max-count', 'name-only', 'format', 'is-inside-work-tree', 'ls-files', 'rev-parse', 'global', 'add', 'rm', 'cached', 'r', 'depth', 'branch'].includes(opt)) continue;
+      problems.push(`docs name --${opt}, which no script accepts`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+// ---------------------------------------------------------------------------
+// check ids: every check in the code is documented, and vice versa
+// ---------------------------------------------------------------------------
+
+test('every health check id is documented and exists', async () => {
+  const { CHECKS } = await import(join(SCRIPTS_DIR, 'lib/health.mjs'));
+  const codeIds = new Set(CHECKS.map((c) => c.id));
+
+  // ids mentioned in docs
+  const docText = markdownFiles().map((f) => readText(f)).join('\n');
+  const problems = [];
+
+  // every code check id must appear in health-checks.md
+  const healthDoc = readText(join(DOCS, 'health-checks.md'));
+  for (const id of codeIds) {
+    if (!healthDoc.includes(`\`${id}\``)) {
+      problems.push(`check "${id}" exists in code but is not documented in health-checks.md`);
+    }
+  }
+
+  // every check id mentioned in backticks in health-checks.md must exist
+  const mentionedRe = /`([a-z][a-z-]+)`/g;
+  let m;
+  while ((m = mentionedRe.exec(healthDoc)) !== null) {
+    const id = m[1];
+    // skip non-check-id words
+    if (['true', 'false', 'null', 'public', 'anon', 'authenticated', 'select', 'insert', 'update', 'delete', 'all', 'using', 'check', 'security_invoker', 'search_path', 'security', 'definer', 'read', 'write'].includes(id)) continue;
+    if (/^[a-z]+(-[a-z]+)+$/.test(id) && !codeIds.has(id)) {
+      // could be a drift kind or other hyphenated word; only flag if it looks like a check id
+      const driftKinds = ['missing-in-db', 'missing-in-code', 'column-missing-in-db', 'column-missing-in-code', 'type-differs', 'nullable-differs', 'index-missing-in-db', 'rls-differs'];
+      if (!driftKinds.includes(id)) {
+        problems.push(`health-checks.md documents "${id}", which is not a check id in the code`);
+      }
+    }
+  }
+
+  assert.deepEqual(problems, []);
+});
+
+// ---------------------------------------------------------------------------
+// versions agree
+// ---------------------------------------------------------------------------
+
+test('versions agree across manifests, README badge and plan.mjs', () => {
+  const pkg = JSON.parse(readText(join(REPO, 'package.json')));
+  const claude = JSON.parse(readText(join(REPO, '.claude-plugin/plugin.json')));
+  const codex = JSON.parse(readText(join(REPO, '.codex-plugin/plugin.json')));
+  const readme = readText(join(REPO, 'README.md'));
+
+  const problems = [];
+  if (pkg.version !== claude.version) problems.push(`package.json (${pkg.version}) != .claude-plugin/plugin.json (${claude.version})`);
+  if (pkg.version !== codex.version) problems.push(`package.json (${pkg.version}) != .codex-plugin/plugin.json (${codex.version})`);
+
+  // README badge (path style ".../version-0.1.0-..." or static style "label=version&message=0.1.0")
+  const badgeRe = /(?:version-|label=version&message=)([0-9.]+)/;
+  const badge = readme.match(badgeRe);
+  if (!badge) {
+    problems.push('README.md has no version badge');
+  } else if (badge[1] !== pkg.version) {
+    problems.push(`README badge (${badge[1]}) != package.json (${pkg.version})`);
+  }
+
+  // DBPLAN_VERSION in plan.mjs must agree too
+  const planText = readText(join(SCRIPTS_DIR, 'lib/plan.mjs'));
+  const dbvRe = /DBPLAN_VERSION\s*=\s*'([^']+)'/;
+  const dbv = planText.match(dbvRe);
+  if (!dbv) {
+    problems.push('DBPLAN_VERSION not found in skills/dbplan/scripts/lib/plan.mjs');
+  } else if (dbv[1] !== pkg.version) {
+    problems.push(`DBPLAN_VERSION in plan.mjs (${dbv[1]}) != package.json (${pkg.version})`);
+  }
+
+  assert.deepEqual(problems, []);
+});
+
+// ---------------------------------------------------------------------------
+// no em dash
+// ---------------------------------------------------------------------------
+
+test('no em dash in README.md or docs/*.md', () => {
+  const problems = [];
+  for (const file of markdownFiles()) {
+    const text = readText(file);
+    const lines = text.split('\n');
+    lines.forEach((line, i) => {
+      if (line.includes('—') || line.includes('–')) {
+        problems.push(`${relative(REPO, file)}:${i + 1}: em/en dash: ${line.slice(0, 80)}`);
+      }
+    });
+  }
+  assert.deepEqual(problems, []);
+});
+
+// ---------------------------------------------------------------------------
+// helper
+// ---------------------------------------------------------------------------
+
+function relative(from, to) {
+  const rel = to.replace(from, '');
+  return rel.startsWith('/') ? rel.slice(1) : rel;
+}

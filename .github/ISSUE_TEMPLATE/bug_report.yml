@@ -1,0 +1,53 @@
+name: Bug report
+description: Something went wrong making, updating or using a map
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please don't paste private code, secrets, or screenshots of a map of a private project.
+        Security problems: use the Security tab's **Report a vulnerability** instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you asked your AI, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Anything your AI or the scripts printed, especially lines starting with ✗ or !
+      render: text
+  - type: input
+    id: project
+    attributes:
+      label: Your project
+      description: Database, ORMs and migration tools (for example Postgres + Supabase, or MySQL + Prisma)
+      placeholder: e.g. Postgres + Supabase migrations
+  - type: dropdown
+    id: where
+    attributes:
+      label: Which tool were you using?
+      options:
+        - Claude Code (desktop app)
+        - Claude Code (CLI)
+        - Codex (app)
+        - Codex (CLI)
+        - Mistral Vibe
+        - Other
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: dbplan version, Node version (`node --version`), and your OS
+      placeholder: dbplan 0.1.0, Node 22, Ubuntu 24.04
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/juleshrd/dbplan/security/advisories/new
+    about: Please report vulnerabilities privately, not in a public issue.
+  - name: Documentation
+    url: https://github.com/juleshrd/dbplan/tree/main/docs
+    about: Guides for installing, using and troubleshooting dbplan.

@@ -1,0 +1,115 @@
+# Using the map
+
+The map draws each table as a card, and cards are joined by lines that show which table points at which. At the top level the cards sit inside rooms, one room per area of the database.
+
+## Getting around
+
+| To… | Do this |
+|---|---|
+| open a table's details | click the card, or select it and hit **Enter** |
+| go inside an area | click the area's room, or a table name inside it |
+| go back up | the breadcrumbs at the top, or **All areas** |
+| switch between the overview and every table | the **Areas** / **All tables** switch in the top bar |
+| pan | drag the background, or the **arrow keys** when the canvas has focus |
+| zoom | scroll with **Control** held, or **+** / **−**, or the zoom buttons bottom-left |
+| fit everything on screen | **0** or **Fit** (bottom left) |
+| search for anything | **/** or **Ctrl/⌘ K** opens search; type a name, column or file |
+| close a menu, stop a tour, clear a selection | **Esc** |
+
+Below a zoom of about 0.5 the cards collapse to names only, keeping the overview legible at a distance.
+
+## Views
+
+- **Overview** (when the database has more than one area): each area is a room on a floor plan. The number on a line between two rooms counts the links between them. Click a table name inside a room to open that area with the table selected.
+- **Area view**: the tables of one area, with the tables from other areas that point at them on the left and the ones they point at on the right.
+- **All tables**: every table on one board, whatever its area.
+- **Recent work**: appears when there is recent work to show. The changed tables on one board, with what was asked and a note on each.
+
+The browser address tracks your position, so any view can be bookmarked or linked.
+
+## Cards
+
+- **Title and summary:** the plain name, plus one line describing the table's contents.
+- **Column rows:** each column with a marker and what it holds. The markers are:
+  - a filled dot for a **primary key** (identifies one row);
+  - a link symbol for a **foreign key** (links to a row in another table);
+  - a ring for **unique** (no two rows share this value).
+- **Footer:** how many columns are inside, and a green tag when the table is part of recent work.
+- **A small badge** when the table has health findings.
+
+In **Developer** mode the cards show real table and column names and column types instead of plain labels. The constraint words move to the details panel and to each row's tooltip.
+
+Rest the pointer on a card to see its real name, area and defining file; rest it on a line to see what the link carries.
+
+## The side panel
+
+The right-hand panel shows whatever is selected: full summary, every column with its description and constraints, what it **points at** and what **points at it**, which views and functions read it, which files use it, its health findings, and any recent work note.
+
+For a Postgres table with row level security or policies, the panel also has a **Who can access** section. It says in plain words whether row level security is on, then translates each policy into a sentence about who can read, add, change or delete which rows, with a **Show rule** button that reveals the SQL condition.
+
+With no selection, the panel describes the view you are in.
+
+Each health finding in the panel has **Show on map** (highlights the table), **Copy fix request** (copies a ready-to-paste request for your AI), and **Not a problem** (dismisses it, with **Restore** to bring it back).
+
+The panel has a **What breaks if I change this?** button that opens the impact view: everything that points at the table, everything it points at, the views and functions that read it, and the files that touch it.
+
+## Header buttons
+
+### Search
+Opens the search overlay. Type to search tables, areas, columns and files. **Arrow keys** move through the results, **Enter** opens the active one, **Escape** closes.
+
+### Start here
+Replays the guided tour shown on a map's first open. It steps through a few key tables with a note at each stop. Use **←** / **→** or the player's **Previous** / **Next** buttons to step through, and **Esc** or the close button to stop.
+
+### Journeys
+Opens the journeys panel: guided walkthroughs of the database's main paths, like "Someone buys coffee". Pick one and **Play** to step through it on the map. Starting a journey closes the panel.
+
+### Health
+A count of important findings, and a plain-language list of what the checks found. Each finding has **Show on map**, **Copy fix request**, and **Not a problem**. Under the list, **What was checked** records what each check examined, or why it stayed silent (wrong dialect, not a Supabase project, no code scanned). A check with nothing to examine cannot find anything, so a short findings list is not proof of health. See [Health checks](health-checks.md) for what every check looks for.
+
+### Recent work
+Shows up after your AI changed something: the changed tables together on one board, each with the request, a summary of the work, and a per-table note. Elsewhere, changed tables get a green outline and a **Changed** or **New** label.
+
+### Simple / Developer
+Switches between plain-English labels (Simple) and real names and types (Developer). The browser remembers the choice.
+
+### Export
+Produces a single HTML file you can hand to anyone (teammate, client, anyone with a browser); nothing to install on their side. You pick what the copy contains:
+- **Recent work**, off by default;
+- **Health findings**, off by default; the health list names the database's weak spots, so share it only with people you trust.
+
+Stripped always: the project folder path, code file paths under Used by, and the Ask bar. The title gains an **Exported** label with the date.
+
+### Theme
+Switches between the light **paper** theme and the dark **blueprint** theme. The browser remembers the choice, and follows your system preference the first time.
+
+### Help
+Opens the About dialog: the project name, table and area counts, when the map was built, the keyboard shortcuts, and the marker legend.
+
+### Menu (narrow screens)
+On narrow screens the header buttons collapse into a menu button. It holds the same actions: Search, Start here, Journeys, Health, Recent work, the Simple/Developer switch, Export, Switch theme and Help.
+
+## Asking questions
+
+Write your question in the bar at the bottom of the map and hit **Enter**. The reply arrives as a few sentences plus an **answer panel**: the written answer, the tables involved (each with a short note), and a step-by-step walkthrough for sequential answers. Follow-up questions carry the earlier ones as context.
+
+The bar needs the map's local server (`node dbplan/serve.mjs`) and an AI helper (`claude`, `codex` or `vibe`) on your machine. A label in the bar names the engine that will answer. When neither is present, the bar says what is missing; [Troubleshooting](troubleshooting.md) has the fixes.
+
+The AI that answers is read-only: it can read files and run dbplan's lookup script, but it cannot edit files or run other commands.
+
+## Keyboard shortcuts
+
+| Key | What it does |
+|---|---|
+| `/` or `Ctrl/⌘ K` | Open search |
+| `0` | Fit the map to the screen |
+| `+` / `−` | Zoom in and out |
+| Arrow keys | Pan the canvas (when it has focus), or step through a tour or journey |
+| `Enter` on a card | Open its details |
+| `Esc` | Close the top most panel, dialog, menu or tour |
+| Drag | Pan the map |
+| `Ctrl` + wheel, or pinch | Zoom |
+
+## Touch screens
+
+On a phone or tablet: one finger drags, two fingers pinch to zoom, a tap opens a card's details in the panel. The top bar wraps; buttons shrink to icons, and the menu button holds the same actions.
