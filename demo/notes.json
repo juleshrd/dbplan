@@ -1,0 +1,426 @@
+{
+  "project": {
+    "name": "Brewline",
+    "summary": "A coffee subscription shop. Customers pick a plan, the roastery roasts to order, and every bag is tracked from roast to doorstep."
+  },
+  "audience": "everyone",
+  "areas": [
+    {
+      "id": "people",
+      "name": "People and accounts",
+      "summary": "Who buys the coffee and where it goes.",
+      "tables": ["customers", "addresses", "tastes", "auth.users"]
+    },
+    {
+      "id": "catalog",
+      "name": "The coffee catalog",
+      "summary": "What the roastery offers and how it is ground.",
+      "tables": ["coffees", "plans", "grinds"]
+    },
+    {
+      "id": "sales",
+      "name": "Orders and payments",
+      "summary": "One-off orders, what was in them, and the money.",
+      "tables": ["orders", "order_items", "payments", "shipments", "customer_order_summary"]
+    },
+    {
+      "id": "subscriptions",
+      "name": "Subscriptions",
+      "summary": "Recurring deliveries, pauses and changes.",
+      "tables": ["subscriptions", "subscription_items", "deliveries", "pauses"]
+    },
+    {
+      "id": "ops",
+      "name": "Roastery and support",
+      "summary": "Roast batches, refunds, tickets and the audit log.",
+      "tables": ["roast_batches", "refunds", "support_tickets", "audit_log"]
+    }
+  ],
+  "tables": {
+    "customers": {
+      "name": "Customers",
+      "summary": "One row per person with an account. Contact details and the link to their sign-in.",
+      "columns": {
+        "id": "The customer id",
+        "auth_user_id": "Their Supabase sign-in account",
+        "email": "Email for receipts and signing in",
+        "full_name": "Name on the account",
+        "phone": "Phone for delivery questions",
+        "created_at": "When the account was created",
+        "updated_at": "When the row last changed"
+      }
+    },
+    "addresses": {
+      "name": "Addresses",
+      "summary": "Delivery addresses saved by customers. An order can ship to any of them.",
+      "columns": {
+        "id": "The address id",
+        "customer_id": "Who this address belongs to",
+        "line1": "Street and number",
+        "line2": "Apartment, floor, company",
+        "city": "City",
+        "postal_code": "Postal code",
+        "country": "Country code",
+        "created_at": "When it was saved"
+      }
+    },
+    "coffees": {
+      "name": "Coffees",
+      "summary": "Every coffee the roastery sells, with origin, roast and tasting notes.",
+      "columns": {
+        "id": "The coffee id",
+        "name": "Name on the bag",
+        "origin": "Country or region",
+        "roast_level": "How dark it is roasted",
+        "sample_price": "Price of a sample bag",
+        "description": "Tasting notes shown on the site",
+        "active": "Still offered in the shop",
+        "created_at": "When it was added"
+      }
+    },
+    "plans": {
+      "name": "Subscription plans",
+      "summary": "The plans customers can subscribe to: how many bags and how often.",
+      "columns": {
+        "id": "The plan id",
+        "name": "Plan name, for example The Weekly Two",
+        "bags_per_delivery": "Bags in each delivery",
+        "interval": "How often it renews",
+        "price_cents": "Price per delivery in cents",
+        "active": "Can still be subscribed to",
+        "created_at": "When the plan was added"
+      }
+    },
+    "grinds": {
+      "name": "Grind options",
+      "summary": "How the coffee is ground before shipping: whole bean, filter, espresso.",
+      "columns": {
+        "id": "The grind id",
+        "name": "Name shown at checkout",
+        "sort_order": "Order in the picker"
+      }
+    },
+    "tastes": {
+      "name": "Taste profiles",
+      "summary": "What each customer likes: roast level, grind and notes for the roastery. One per customer.",
+      "columns": {
+        "id": "The profile id",
+        "customer_id": "The customer this profile belongs to",
+        "favorite_coffee_id": "Their usual coffee, when they have one",
+        "roast_level": "How dark they like the roast",
+        "grind_preference": "Usual grind, in their own words",
+        "notes": "Free-text notes for the roaster",
+        "created_at": "When the profile was made"
+      }
+    },
+    "roast_batches": {
+      "name": "Roast batches",
+      "summary": "Each roast the roastery runs, linked to the coffee it was for.",
+      "columns": {
+        "id": "The batch id",
+        "coffee_id": "Which coffee was roasted",
+        "batch_code": "Code printed on the bag",
+        "roasted_on": "Roast day",
+        "kilograms": "How much was roasted",
+        "created_at": "When the batch was logged"
+      }
+    },
+    "orders": {
+      "name": "Orders",
+      "summary": "One row for each checkout, one-off or renewed from a subscription.",
+      "columns": {
+        "id": "The order id",
+        "customer_id": "Who placed the order",
+        "subscription_id": "Set when the order comes from a subscription",
+        "shipping_address_id": "Where the order ships",
+        "status": "Where the order is: pending, paid, packing, shipped, delivered, cancelled",
+        "total_cents": "Total in cents",
+        "placed_at": "When the order was placed",
+        "note": "Gift message or delivery note",
+        "created_at": "When the row was created",
+        "updated_at": "When the row last changed"
+      }
+    },
+    "order_items": {
+      "name": "Order items",
+      "summary": "The lines inside an order: which coffee, which grind, how many bags.",
+      "columns": {
+        "id": "The line id",
+        "order_id": "The order this line belongs to",
+        "coffee_id": "Which coffee",
+        "grind_id": "How it is ground",
+        "quantity": "Number of bags",
+        "unit_price_cents": "Price per bag when the order was placed"
+      }
+    },
+    "customer_order_summary": {
+      "name": "Order summary per customer",
+      "summary": "A saved question, not a table: each customer with their order count and total spent. Used by the account page.",
+      "columns": {
+        "customer_id": "The customer",
+        "full_name": "Name on the account",
+        "order_count": "How many orders they have placed",
+        "total_spent_cents": "All-time spend in cents"
+      }
+    },
+    "payments": {
+      "name": "Payments",
+      "summary": "The money side of an order: what was charged and when. One payment per order.",
+      "columns": {
+        "id": "The payment id",
+        "order_id": "The order this pays for",
+        "customer_id": "Who was charged",
+        "provider": "Payment provider",
+        "status": "pending, succeeded, failed or refunded",
+        "amount_cents": "Amount charged in cents",
+        "paid_at": "When the money arrived",
+        "created_at": "When the payment was started",
+        "refunded_at": "When it was refunded, if it was"
+      }
+    },
+    "shipments": {
+      "name": "Shipments",
+      "summary": "Getting the bags out of the door: carrier, tracking code and status.",
+      "columns": {
+        "id": "The shipment id",
+        "order_id": "The order being shipped",
+        "address_id": "Where this shipment goes",
+        "carrier": "Carrier name",
+        "tracking_code": "Code the customer can track",
+        "status": "label_created, in_transit, delivered or returned",
+        "shipped_at": "When it left the roastery",
+        "delivered_at": "When it arrived"
+      }
+    },
+    "subscriptions": {
+      "name": "Subscriptions",
+      "summary": "A recurring plan for a customer: what they get and when the next charge is.",
+      "columns": {
+        "id": "The subscription id",
+        "customer_id": "Who holds the subscription",
+        "plan_id": "Which plan",
+        "status": "active, paused, past_due or canceled",
+        "started_at": "When it started",
+        "next_charge_at": "When the next payment is due",
+        "canceled_at": "When it was canceled, if it was",
+        "created_at": "When the row was created",
+        "updated_at": "When the row last changed"
+      }
+    },
+    "subscription_items": {
+      "name": "Subscription items",
+      "summary": "The standing order inside a subscription: which coffees arrive each time.",
+      "columns": {
+        "id": "The line id",
+        "subscription_id": "The subscription this belongs to",
+        "coffee_id": "Which coffee arrives",
+        "grind_id": "How it is ground",
+        "quantity": "Bags of this coffee each delivery"
+      }
+    },
+    "deliveries": {
+      "name": "Deliveries",
+      "summary": "Each scheduled box for a subscription, with its address, date and status.",
+      "columns": {
+        "id": "The delivery id",
+        "subscription_id": "The subscription this box belongs to",
+        "address_id": "Where the box goes",
+        "order_id": "The order created for this delivery",
+        "customer_id": "Copied here for reporting, no foreign key",
+        "scheduled_for": "The day the box should arrive",
+        "status": "scheduled, packed, shipped, delivered or failed",
+        "created_at": "When the delivery was planned"
+      }
+    },
+    "support_tickets": {
+      "name": "Support tickets",
+      "summary": "Questions and problems customers send in, optionally about one order.",
+      "columns": {
+        "id": "The ticket id",
+        "customer_id": "Who wrote in",
+        "order_id": "The order it is about, when it is",
+        "assigned_to": "Staff member handling it",
+        "subject": "Short subject line",
+        "status": "open, in_progress, resolved or closed",
+        "created_at": "When it was sent",
+        "updated_at": "When it last changed"
+      }
+    },
+    "audit_log": {
+      "name": "Audit log",
+      "summary": "A record of important changes, written by the database itself through a trigger.",
+      "columns": {
+        "id": "The entry id",
+        "actor_id": "Who did it, when known",
+        "action": "What happened, for example payment_updated",
+        "table_name": "Which table changed",
+        "row_id": "Which row changed",
+        "created_at": "When it happened"
+      }
+    },
+    "refunds": {
+      "name": "Refunds",
+      "summary": "Money given back to a customer, tied to the original payment. New this week.",
+      "columns": {
+        "id": "The refund id",
+        "payment_id": "The payment being refunded",
+        "amount_cents": "Amount given back in cents",
+        "reason": "Why the customer asked",
+        "status": "requested, approved, done or declined",
+        "created_at": "When the request came in",
+        "processed_at": "When staff handled it"
+      }
+    },
+    "pauses": {
+      "name": "Subscription pauses",
+      "summary": "A planned break in a subscription, with a start and end date. New, not wired up in the app yet.",
+      "columns": {
+        "id": "The pause id",
+        "subscription_id": "The subscription being paused",
+        "starts_on": "First day of the pause",
+        "ends_on": "Last day of the pause",
+        "reason": "Why the customer paused",
+        "created_at": "When the pause was planned"
+      }
+    },
+    "auth.users": {
+      "name": "Sign-in accounts",
+      "summary": "Kept by Supabase, not by Brewline. We only store the link to them.",
+      "columns": {}
+    }
+  },
+  "relations": {
+    "customers.auth_user_id": "signs in with",
+    "addresses.customer_id": "belongs to",
+    "tastes.customer_id": "describes the taste of",
+    "tastes.favorite_coffee_id": "favourites",
+    "roast_batches.coffee_id": "roasts",
+    "orders.customer_id": "placed by",
+    "orders.subscription_id": "renews",
+    "orders.shipping_address_id": "ships to",
+    "order_items.order_id": "line of",
+    "order_items.coffee_id": "is a bag of",
+    "order_items.grind_id": "ground as",
+    "payments.order_id": "pays for",
+    "payments.customer_id": "charged to",
+    "shipments.order_id": "ships",
+    "shipments.address_id": "goes to",
+    "subscriptions.customer_id": "held by",
+    "subscriptions.plan_id": "on the plan",
+    "subscription_items.subscription_id": "part of",
+    "subscription_items.coffee_id": "sends",
+    "subscription_items.grind_id": "ground as",
+    "deliveries.subscription_id": "fulfils",
+    "deliveries.address_id": "delivered to",
+    "deliveries.order_id": "becomes",
+    "deliveries.customer_id": "belongs to",
+    "pauses.subscription_id": "pauses",
+    "refunds.payment_id": "refunds",
+    "support_tickets.customer_id": "raised by",
+    "support_tickets.order_id": "about",
+    "support_tickets.assigned_to": "handled by"
+  },
+  "journeys": [
+    {
+      "id": "checkout",
+      "name": "Someone buys coffee",
+      "summary": "From clicking buy to the bag on the doorstep.",
+      "steps": [
+        {
+          "table": "orders",
+          "title": "The order is created",
+          "note": "Checkout writes one order with the total and the shipping address.",
+          "action": "write"
+        },
+        {
+          "table": "order_items",
+          "title": "Each bag becomes a line",
+          "note": "Every coffee and grind in the basket is stored as an order item.",
+          "action": "write"
+        },
+        {
+          "table": "payments",
+          "title": "The card is charged",
+          "note": "The payment provider confirms and the webhook marks it as paid.",
+          "action": "write"
+        },
+        {
+          "table": "shipments",
+          "title": "The roastery packs it",
+          "note": "A shipment is created with the address and a tracking code.",
+          "action": "write"
+        },
+        {
+          "table": "support_tickets",
+          "title": "Help if something goes wrong",
+          "note": "Any question about the order becomes a support ticket.",
+          "action": "read"
+        }
+      ]
+    },
+    {
+      "id": "renewal",
+      "name": "A subscription renews",
+      "summary": "Every week or month the next box is prepared on its own.",
+      "steps": [
+        {
+          "table": "subscriptions",
+          "title": "The plan comes due",
+          "note": "The renew function finds subscriptions whose next charge is today.",
+          "action": "read"
+        },
+        {
+          "table": "subscription_items",
+          "title": "The standing order is read",
+          "note": "Which coffees and grinds this customer gets each time.",
+          "action": "read"
+        },
+        {
+          "table": "orders",
+          "title": "An order is created",
+          "note": "The renewal writes an order linked to the subscription.",
+          "action": "write"
+        },
+        {
+          "table": "deliveries",
+          "title": "A delivery is scheduled",
+          "note": "The box gets a delivery date and the saved address.",
+          "action": "write"
+        },
+        {
+          "table": "payments",
+          "title": "The saved card is charged",
+          "note": "The payment is taken and linked to the new order.",
+          "action": "write"
+        }
+      ]
+    }
+  ],
+  "tour": [
+    {
+      "table": "customers",
+      "title": "Start with the people",
+      "note": "Every customer has one row here. Sign-in account, email and phone live together."
+    },
+    {
+      "table": "orders",
+      "title": "Orders are the heart",
+      "note": "One row per checkout. The status word tells you where the order is."
+    },
+    {
+      "table": "order_items",
+      "title": "What is inside an order",
+      "note": "Each line is one coffee, one grind and a number of bags."
+    },
+    {
+      "table": "payments",
+      "title": "Follow the money",
+      "note": "Every order has one payment. Refunds point back at it."
+    },
+    {
+      "table": "customer_order_summary",
+      "title": "A view, not a table",
+      "note": "This one is a saved question the database answers. Used by the account page."
+    }
+  ]
+}

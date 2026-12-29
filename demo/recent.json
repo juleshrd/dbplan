@@ -1,0 +1,49 @@
+{
+  "tasks": [
+    {
+      "title": "Refunds, start to finish",
+      "request": "Customers should be able to ask for a refund from their account page, and staff should see all requests in one place.",
+      "summary": "Added a Refunds table linked to Payments, a refunded_at marker on Payments, and the refund request form on the account page.",
+      "items": [
+        {
+          "table": "refunds",
+          "change": "new",
+          "note": "New table for refund requests, linked to the original payment.",
+          "columns": ["id", "payment_id", "amount_cents", "reason", "status", "created_at", "processed_at"]
+        },
+        {
+          "table": "payments",
+          "change": "changed",
+          "note": "Added refunded_at so a refunded payment shows on the order.",
+          "columns": ["refunded_at"]
+        }
+      ]
+    },
+    {
+      "title": "Pause a subscription",
+      "request": "Customers should be able to pause their subscription for a holiday without cancelling it.",
+      "summary": "Added a Subscription pauses table with start and end dates and a reason. The app does not read it yet.",
+      "items": [
+        {
+          "table": "pauses",
+          "change": "new",
+          "note": "New table for planned pauses.",
+          "columns": ["id", "subscription_id", "starts_on", "ends_on", "reason", "created_at"]
+        }
+      ]
+    },
+    {
+      "title": "Shorter name for grind options",
+      "request": "The table grind_options is awkward to say out loud. Rename it to grinds.",
+      "summary": "Renamed the grind_options table to grinds. No columns changed.",
+      "items": [
+        {
+          "table": "grinds",
+          "change": "changed",
+          "note": "Renamed from grind_options. Same columns, same meaning.",
+          "columns": []
+        }
+      ]
+    }
+  ]
+}

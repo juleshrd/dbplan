@@ -1,0 +1,43 @@
+{
+  "name": "dbplan",
+  "version": "0.1.0",
+  "description": "Draw an interactive, plain-English map of a project's database.",
+  "author": {
+    "name": "Jules Herduin",
+    "url": "https://github.com/juleshrd"
+  },
+  "repository": "https://github.com/juleshrd/dbplan",
+  "license": "MIT",
+  "keywords": [
+    "database",
+    "schema",
+    "map",
+    "diagram",
+    "erd",
+    "supabase",
+    "prisma",
+    "drizzle",
+    "sql",
+    "documentation"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "dbplan",
+    "shortDescription": "Plain-English map of your database",
+    "longDescription": "Draw an interactive, plain-English map of a project's database. Reads SQL migrations, Prisma and Drizzle schemas plus the code that uses the tables, then builds a local web page where every table and column is explained in plain language.",
+    "developerName": "Jules Herduin",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read SQL migrations, Prisma and Drizzle schemas",
+      "Scan code for table usage",
+      "Build an interactive database map",
+      "Check row level security and schema health",
+      "Compare code schema with a live database"
+    ],
+    "websiteURL": "https://github.com/juleshrd/dbplan",
+    "defaultPrompt": "Show me a map of my database",
+    "brandColor": "#1F4FD8",
+    "composerIcon": "./.codex-plugin/icon.png",
+    "logo": "./.codex-plugin/icon.png"
+  }
+}

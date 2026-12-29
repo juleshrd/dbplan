@@ -1,0 +1,24 @@
+{
+  "name": "dbplan",
+  "version": "0.1.0",
+  "description": "Draw an interactive, plain-English map of a project's database. Reads SQL migrations, Prisma and Drizzle schemas plus the code that uses the tables, then builds a local web page where every table and column is explained in plain language.",
+  "author": {
+    "name": "Jules Herduin",
+    "url": "https://github.com/juleshrd"
+  },
+  "repository": "https://github.com/juleshrd/dbplan",
+  "license": "MIT",
+  "keywords": [
+    "database",
+    "schema",
+    "map",
+    "diagram",
+    "erd",
+    "supabase",
+    "prisma",
+    "drizzle",
+    "sql",
+    "documentation"
+  ],
+  "skills": "./skills/"
+}

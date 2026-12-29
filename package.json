@@ -1,0 +1,30 @@
+{
+  "name": "dbplan",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Draw an interactive, plain-English map of a project's database.",
+  "license": "MIT",
+  "author": {
+    "name": "Jules Herduin",
+    "url": "https://github.com/juleshrd"
+  },
+  "repository": "https://github.com/juleshrd/dbplan",
+  "keywords": [
+    "database",
+    "schema",
+    "map",
+    "diagram",
+    "erd",
+    "supabase",
+    "prisma",
+    "drizzle",
+    "sql",
+    "documentation"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

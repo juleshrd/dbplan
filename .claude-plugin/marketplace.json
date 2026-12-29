@@ -1,0 +1,15 @@
+{
+  "name": "dbplan",
+  "version": "0.1.0",
+  "description": "Draw an interactive, plain-English map of a project's database.",
+  "owner": {
+    "name": "Jules Herduin",
+    "url": "https://github.com/juleshrd"
+  },
+  "plugins": [
+    {
+      "name": "dbplan",
+      "source": "./"
+    }
+  ]
+}
