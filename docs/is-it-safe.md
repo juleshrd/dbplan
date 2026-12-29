@@ -83,7 +83,7 @@ One exception exists outside the plugin, in the repo's dev tooling: `demo/make.m
 
 ## Checked on every change
 
-The guard is [`tests/supply-chain.test.mjs`](../tests/supply-chain.test.mjs), run on each push and pull request (Linux and Windows runners; macOS weekly). It scans the plugin directories, `package.json` and the dev tools in `demo/`. `demo/brewline/`, the sample project being mapped, is input data the scripts read as text rather than code they run, so it sits out of scope. The test fails when a change would:
+The guard is [`tests/supply-chain.test.mjs`](../tests/supply-chain.test.mjs), run on each push and pull request (Linux and Windows runners; macOS by hand). It scans the plugin directories, `package.json` and the dev tools in `demo/`. `demo/brewline/`, the sample project being mapped, is input data the scripts read as text rather than code they run, so it sits out of scope. The test fails when a change would:
 
 - introduce a hook, MCP server, dependency or install script;
 - place a network call to anything except the map's own loopback server;

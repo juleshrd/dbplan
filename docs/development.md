@@ -83,7 +83,7 @@ node demo/make.mjs --out /tmp/dbplan-demo.html
 npm test
 ```
 
-Node's built-in runner does the work; there is nothing to install (`npm test` equals `node --test`). Run it plain, with no path argument: on Node 22 a directory argument such as `node --test tests/` is treated as a glob pattern and fails with "Cannot find module", while plain `node --test` finds the same test files on Node 18, 20 and 22. CI runs the suite on every push and pull request (Linux and Windows on Node 18, 20 and 22), plus a weekly and on-demand macOS run (Actions → macOS → Run workflow), since macOS runners are often busy.
+Node's built-in runner does the work; there is nothing to install (`npm test` equals `node --test`). Run it plain, with no path argument: on Node 22 a directory argument such as `node --test tests/` is treated as a glob pattern and fails with "Cannot find module", while plain `node --test` finds the same test files on Node 18, 20 and 22. CI runs the suite on every push and pull request (Linux and Windows on Node 18, 20 and 22), and on macOS when started by hand (Actions → macOS → Run workflow).
 
 | File | What it checks |
 |---|---|
