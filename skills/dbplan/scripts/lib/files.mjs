@@ -6,8 +6,9 @@ import { join, relative, sep, dirname, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { emptySchema, finalize, mergeSchemas } from './model.mjs';
 import { applySql, detectDialect } from './sql-schema.mjs';
-import { parsePrisma } from './prisma.mjs';
-import { parseDrizzle } from './drizzle.mjs';
+import { parsePrisma, prismaModelNames, prismaRelationMap } from './prisma.mjs';
+import { parseDrizzle, drizzleTableNames } from './drizzle.mjs';
+import { drizzleRelationMap } from './usage.mjs';
 
 // ---------------------------------------------------------------------------
 // listFiles: walk the project, skip node_modules, dist, .git, etc.
@@ -491,6 +492,49 @@ export function readSchema(root, options = {}) {
   finalize(schema);
   schema.notes = notes;
   return schema;
+}
+
+// ---------------------------------------------------------------------------
+// ormUsageMaps: the ORM name maps findUsage needs, for the source kind the
+// schema was read from. Reads the same source files readSchema used (they
+// are recorded in schema.sources).
+// ---------------------------------------------------------------------------
+
+function readTexts(root, paths) {
+  const out = [];
+  for (const p of paths) {
+    try {
+      out.push({ file: p, text: readFileSync(join(root, p), 'utf-8') });
+    } catch {
+      // Skip unreadable files
+    }
+  }
+  return out;
+}
+
+export function ormUsageMaps(root, schema) {
+  const maps = {};
+  const prismaPaths = [];
+  const drizzlePaths = [];
+  for (const s of schema.sources || []) {
+    if (s.kind === 'prisma') prismaPaths.push(s.file);
+    else if (s.kind === 'drizzle') drizzlePaths.push(s.file);
+  }
+  if (prismaPaths.length) {
+    const files = readTexts(root, prismaPaths);
+    if (files.length) {
+      maps.prismaModels = prismaModelNames(files);
+      maps.prismaRelations = prismaRelationMap(files);
+    }
+  }
+  if (drizzlePaths.length) {
+    const files = readTexts(root, drizzlePaths);
+    if (files.length) {
+      maps.drizzleTables = drizzleTableNames(files);
+      maps.drizzleRelations = drizzleRelationMap(files, maps.drizzleTables);
+    }
+  }
+  return maps;
 }
 
 // ---------------------------------------------------------------------------

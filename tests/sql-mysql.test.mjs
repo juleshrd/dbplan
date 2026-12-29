@@ -29,7 +29,7 @@ CREATE TABLE \`users\` (
   const t = findTable(schema, 'users');
   assert.deepEqual(t.columns.map((c) => c.name), ['id', 'name']);
   assert.equal(cols(schema, 'users').name.type, 'varchar(50)');
-  assert.equal(cols(schema, 'users').name.default, 'NULL');
+  assert.equal(cols(schema, 'users').name.default, null); // DEFAULT NULL is no default
   assert.deepEqual(schema.warnings, []);
 });
 
@@ -57,7 +57,8 @@ CREATE TABLE \`orders\` (
   const t = findTable(schema, 'orders');
   const c = cols(schema, 'orders');
   assert.equal(c.id.type, 'bigint(20) unsigned');
-  assert.equal(c.id.generated, true);
+  assert.equal(c.id.default, 'auto_increment'); // a default, not a generated column
+  assert.equal(c.id.generated, false);
   assert.equal(c.id.nullable, false);
   assert.equal(c.id.primaryKey, true);
   assert.equal(c.status.comment, 'order status');
@@ -179,11 +180,10 @@ UNLOCK TABLES;
   assert.deepEqual(schema.warnings, []);
 });
 
-test('mysql: CREATE TABLE ... SELECT warns about unknown columns', () => {
+test('mysql: CREATE TABLE ... SELECT leaves no table behind', () => {
   const schema = my('CREATE TABLE t SELECT 1 AS id;');
-  assert.ok(findTable(schema, 't'));
-  assert.equal(schema.warnings.length, 1);
-  assert.match(schema.warnings[0].message, /not known/);
+  assert.equal(findTable(schema, 't'), null);
+  assert.deepEqual(schema.warnings, []);
 });
 
 test('mysql: CREATE TABLE LIKE copies columns', () => {

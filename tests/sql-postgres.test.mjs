@@ -184,14 +184,13 @@ CREATE TABLE orders (
 
   const orders = findTable(schema, 'orders');
   assert.deepEqual(orders.primaryKey, ['id']);
-  assert.equal(orders.foreignKeys.length, 2);
+  // The inline REFERENCES and the table-level FOREIGN KEY would both get the
+  // default name orders_customer_id_fkey: the database rejects the second,
+  // so dbplan warns and keeps the first.
+  assert.equal(orders.foreignKeys.length, 1);
   assert.deepEqual(orders.foreignKeys[0], {
     name: null, columns: ['customer_id'], refTable: 'customers', refColumns: ['id'],
     onDelete: 'cascade', onUpdate: null,
-  });
-  assert.deepEqual(orders.foreignKeys[1], {
-    name: null, columns: ['customer_id'], refTable: 'customers', refColumns: ['id'],
-    onDelete: null, onUpdate: 'cascade',
   });
   assert.deepEqual(orders.checks, [{ name: 'orders_total_check', expression: 'total >= 0' }]);
   const oc = cols(schema, 'orders');
@@ -199,7 +198,8 @@ CREATE TABLE orders (
   assert.equal(oc.total.type, 'numeric(10,2)');
   assert.equal(oc.total.default, '0');
   assert.equal(oc.note.default, "'a ''quoted'' value'");
-  assert.deepEqual(schema.warnings, []);
+  assert.equal(schema.warnings.length, 1);
+  assert.match(schema.warnings[0].message, /orders_customer_id_fkey.*already exists/);
 });
 
 test('postgres: multi-word types, arrays, identity, generated columns', () => {
@@ -279,16 +279,13 @@ CREATE TABLE t (id int, x text);
   assert.equal(schema.warnings[0].line, 3);
 });
 
-test('postgres: CREATE TABLE AS gives a columns-unknown warning', () => {
+test('postgres: CREATE TABLE AS leaves no table behind', () => {
   const schema = pg('CREATE TABLE t AS SELECT 1 AS id, 2 AS val;');
-  const t = findTable(schema, 't');
-  assert.deepEqual(t.columns, []);
-  assert.equal(schema.warnings.length, 1);
-  assert.match(schema.warnings[0].message, /columns of table "t" are not known/);
-  assert.equal(schema.warnings[0].line, 1);
+  assert.equal(findTable(schema, 't'), null);
+  assert.deepEqual(schema.warnings, []);
 });
 
-test('postgres: CREATE TABLE LIKE and PARTITION OF copy columns from the parent', () => {
+test('postgres: CREATE TABLE LIKE copies columns, PARTITION OF counts on the parent', () => {
   const schema = pg(`
 CREATE TABLE base (id int PRIMARY KEY, name text NOT NULL DEFAULT 'x');
 CREATE TABLE copy1 (LIKE base INCLUDING DEFAULTS);
@@ -297,20 +294,20 @@ CREATE TABLE copy2 LIKE missing_parent;
 `);
   assert.deepEqual(cols(schema, 'copy1') && findTable(schema, 'copy1').columns.map((c) => c.name), ['id', 'name']);
   assert.deepEqual(findTable(schema, 'copy1').primaryKey, ['id']);
-  const child = findTable(schema, 'child');
-  assert.deepEqual(child.columns.map((c) => c.name), ['id', 'name']);
-  assert.deepEqual(child.primaryKey, ['id']);
+  // partitions are not tables of their own: the parent stands for them
+  assert.equal(findTable(schema, 'child'), null);
+  assert.equal(findTable(schema, 'base').partitions, 1);
   assert.equal(findTable(schema, 'copy2').columns.length, 0);
   assert.equal(schema.warnings.length, 1);
   assert.match(schema.warnings[0].message, /LIKE "missing_parent"/);
 });
 
-test('postgres: INHERITS is parsed without breaking', () => {
+test('postgres: INHERITS copies the parent columns in front of the own ones', () => {
   const schema = pg(`
 CREATE TABLE parent (id int PRIMARY KEY, name text);
 CREATE TABLE child (extra text) INHERITS (parent);
 `);
-  assert.deepEqual(findTable(schema, 'child').columns.map((c) => c.name), ['extra']);
+  assert.deepEqual(findTable(schema, 'child').columns.map((c) => c.name), ['id', 'name', 'extra']);
   assert.deepEqual(schema.warnings, []);
 });
 
@@ -745,16 +742,14 @@ DROP FUNCTION IF EXISTS missing();
 // DO blocks, pg_dump, broken statements
 // ---------------------------------------------------------------------------
 
-test('postgres: DO block with simple DDL is applied; DO with logic warns', () => {
+test('postgres: DO block DDL is applied, also inside IF and EXCEPTION handlers', () => {
   const schema = pg(`
 CREATE TABLE t (id int);
 DO $$ BEGIN ALTER TABLE t ADD COLUMN x int; END $$;
 DO $do$ BEGIN IF true THEN ALTER TABLE t ADD COLUMN y int; END IF; END $do$;
 `);
-  assert.deepEqual(findTable(schema, 't').columns.map((c) => c.name), ['id', 'x']);
-  assert.equal(schema.warnings.length, 1);
-  assert.match(schema.warnings[0].message, /DO block/);
-  assert.equal(schema.warnings[0].line, 4);
+  assert.deepEqual(findTable(schema, 't').columns.map((c) => c.name), ['id', 'x', 'y']);
+  assert.deepEqual(schema.warnings, []);
 });
 
 test('postgres: pg_dump output: SET, SELECT set_config, sequences, COPY data, backslash commands', () => {

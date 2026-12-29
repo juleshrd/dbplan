@@ -76,17 +76,20 @@ Table ids: the bare lower-case name when the SQL schema is `public`, `main`, `db
     triggers: [{ name: "…", timing: "before", events: ["insert"], function: "touch_updated_at" }],
     definition: null | "select …",           // views only
     dependsOn: ["orders"],                    // views only: table ids read
+    options: null | { security_invoker: true }, // views only: WITH (security_invoker=on)
+    partitions: 0,                            // tables only: PARTITION OF / ATTACH PARTITION children
     stats: null | { rows: 1200, bytes: 98304 },  // live only, estimates
     file: "supabase/migrations/001_init.sql", line: 12
   }],
   enums: [{ id: "order_status", name: "order_status", values: ["pending", "paid"], file, line }],
   functions: [{ id: "touch_updated_at", name, language: "plpgsql", securityDefiner: false, searchPathSet: false, returns: "trigger", tables: ["orders"], file, line }],
   usage: [{ table: "orders", file: "src/checkout.ts", line: 42, op: "read" | "write" | "delete", how: "sql|supabase|prisma|drizzle|knex", columns: [] }],
+  codeHints: null | { hashesPasswords: boolean, authLibrary: boolean },  // scan: what the code suggests about hashing and auth libraries
   warnings: [{ file, line, message }]
 }
 ```
 
-A single-column foreign key, unique or primary key written inline goes into the table-level arrays too. `column.unique` is true for a single-column unique constraint or a full (non-partial) unique index.
+A single-column foreign key, unique or primary key written inline goes into the table-level arrays too. `column.unique` is true for a single-column unique constraint or a full (non-partial) unique index. `functions[].tables` holds only ids of tables in the schema; words that are not tables are dropped at finalize. `codeHints.hashesPasswords` is true when the code imports a hashing library or an auth library that hashes (bcrypt, bcryptjs, argon2, @node-rs/*, scrypt, pbkdf2, passlib, werkzeug.security, password_hash(, better-auth, next-auth with a hash call, Supabase auth, django); `codeHints.authLibrary` is true when the code imports an auth library (better-auth, next-auth/@auth, Supabase auth, django, lucia).
 
 ## Functions
 
@@ -95,7 +98,9 @@ A single-column foreign key, unique or primary key written inline goes into the 
 emptySchema(dialect)
 tableId(schema, name)
 findTable(schema, id)                    // case-insensitive fallback
-finalize(schema)                         // adds external tables for unknown refs, fills refColumns from the target's primary key, sets column flags, removes duplicates
+finalize(schema)                         // adds external tables for unknown refs, fills refColumns from the target's primary key (["id"] for external tables), sets column flags, removes duplicates
+ensureExternal(schema, refId, referrer)  // the table a ref points at, or a new external stub for it
+resolveTableRef(schema, ref)             // the table a written ref (id, name, schema.name) points at, or null
 mergeSchemas(primary, others)            // primary wins; others fill in only missing tables, policies, indexes, comments
 // sql-tokens.mjs
 tokenize(sql, dialect)                   // [{ type: "word|quoted|string|number|punct|param", value, raw, start, end, line }]; comments dropped, dollar quotes are one string token
@@ -110,8 +115,10 @@ parseDrizzle(files)                      // -> Schema
 listFiles(root)                          // git ls-files when possible, else a walk; skips node_modules, dist, build, .git, vendor, dbplan/
 findSources(root, files)                 // { sql: [ordered files], prisma: [...], drizzle: [...], notes: ["…"] }
 readSchema(root, options)                // Schema without usage
+ormUsageMaps(root, schema)               // { prismaModels, prismaRelations, drizzleTables, drizzleRelations } for the source kind in schema.sources
 // usage.mjs
-findUsage(schema, files)                 // files: [{ file, text }] -> usage[]
+findUsage(schema, files, options)        // files: [{ file, text }], options: { prismaModels, prismaRelations, drizzleTables, drizzleRelations } -> usage[]
+drizzleRelationMap(files, drizzleTables) // Map of "sourceVar.field" -> { table, var } from relations() calls
 // health.mjs
 checkHealth(schema, { codeScanned })     // Finding[]
 // live.mjs
@@ -124,7 +131,7 @@ diffSchemas(before, after)               // [{ table, change: "new|changed|remov
 makePlan(schema, { notes, recent, health, drift, changes, meta })
 ```
 
-Finding: `{ id, check, severity: "high|medium|low", title, detail, table: id | null, columns: [], file, line, fix: "ready-to-paste request for the AI" }`. `id` is stable between runs (`check:table:columns`).
+Finding: `{ id, check, severity: "high|medium|low", title, detail, table: id | null, tables: [ids], columns: [], file, line, fix: "ready-to-paste request for the AI" }`. `id` is stable between runs (`check:table:columns`). `tables` lists every table a combined finding concerns (first 8 and "and N more" in the text, all in `fix`); `table` stays the first. Combined findings (one for a whole database, or more than 5 findings of the same check at medium or low merged into one) use the id `check:many:`. High findings are never merged.
 Drift: `{ id, kind: "missing-in-db|missing-in-code|column-missing-in-db|column-missing-in-code|type-differs|nullable-differs|index-missing-in-db|rls-differs", table, column, title, detail }`.
 
 ## notes.json (written by the AI)

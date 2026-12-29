@@ -37,7 +37,8 @@ CREATE TABLE u (a, b) WITHOUT ROWID, STRICT;
   const c = cols(schema, 't');
   assert.equal(c.id.type, 'INTEGER');
   assert.equal(c.id.primaryKey, true);
-  assert.equal(c.id.generated, true);
+  assert.equal(c.id.generated, false); // AUTOINCREMENT is implied, not generated
+  assert.equal(c.id.default, null);
   assert.equal(c.id.nullable, false);
   assert.deepEqual(findTable(schema, 't').primaryKey, ['id']);
   assert.deepEqual(findTable(schema, 's').columns.map((x) => x.name), ['id', 'x']);
@@ -196,7 +197,7 @@ test('sqlite: detectDialect picks sqlite', () => {
   assert.equal(detectDialect(['CREATE TABLE t (id int);']), 'postgres'); // no signal: default
 });
 
-test('sqlite: CREATE TABLE AS warns, views work with dependsOn', () => {
+test('sqlite: CREATE TABLE AS leaves no table behind, views work with dependsOn', () => {
   const schema = lite(`
 CREATE TABLE a (id INTEGER PRIMARY KEY, x TEXT);
 CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a(id));
@@ -206,6 +207,6 @@ CREATE TABLE c AS SELECT 1 AS id;
   const v = findTable(schema, 'v');
   assert.equal(v.kind, 'view');
   assert.deepEqual(v.dependsOn.sort(), ['a', 'b']);
-  assert.equal(schema.warnings.length, 1);
-  assert.match(schema.warnings[0].message, /not known/);
+  assert.equal(findTable(schema, 'c'), null);
+  assert.deepEqual(schema.warnings, []);
 });

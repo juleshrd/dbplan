@@ -410,6 +410,7 @@ test('usage: Drizzle db.select().from()', () => {
   const files = [{
     file: 'src/app.ts',
     text: `
+import { users } from './schema';
 const result = await db.select().from(users);
 `,
   }];
@@ -426,6 +427,7 @@ test('usage: Drizzle db.insert()', () => {
   const files = [{
     file: 'src/app.ts',
     text: `
+import { users } from './schema';
 await db.insert(users).values({ name: 'Alice' });
 `,
   }];
@@ -439,6 +441,7 @@ test('usage: Drizzle db.update()', () => {
   const files = [{
     file: 'src/app.ts',
     text: `
+import { users } from './schema';
 await db.update(users).set({ name: 'Bob' }).where(eq(users.id, 1));
 `,
   }];
@@ -452,6 +455,7 @@ test('usage: Drizzle db.delete()', () => {
   const files = [{
     file: 'src/app.ts',
     text: `
+import { users } from './schema';
 await db.delete(users).where(eq(users.id, 1));
 `,
   }];
@@ -479,12 +483,90 @@ test('usage: Drizzle join', () => {
   const files = [{
     file: 'src/app.ts',
     text: `
+import { users, orders } from './schema';
 const result = await db.select().from(users).leftJoin(orders, eq(users.id, orders.userId));
 `,
   }];
   const usage = findUsage(schema, files, { drizzleTables });
   const tables = usage.map(u => u.table).sort();
   assert.deepEqual(tables, ['orders', 'users']);
+});
+
+test('usage: Drizzle import alias counts', () => {
+  const schema = makeSchema([{ name: 'users' }]);
+  const drizzleTables = new Map([['users', 'users']]);
+  const files = [{
+    file: 'src/app.ts',
+    text: `
+import { users as usersTable } from './schema';
+const result = await db.select().from(usersTable);
+`,
+  }];
+  const usage = findUsage(schema, files, { drizzleTables });
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].table, 'users');
+});
+
+test('usage: Drizzle namespace import counts (schema.users)', () => {
+  const schema = makeSchema([{ name: 'users' }]);
+  const drizzleTables = new Map([['users', 'users']]);
+  const files = [{
+    file: 'src/app.ts',
+    text: `
+import * as schema from './schema';
+await db.delete(schema.users);
+`,
+  }];
+  const usage = findUsage(schema, files, { drizzleTables });
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].table, 'users');
+  assert.equal(usage[0].op, 'delete');
+});
+
+test('usage: Drizzle multi-line named import counts', () => {
+  const schema = makeSchema([{ name: 'users' }, { name: 'orders' }]);
+  const drizzleTables = new Map([['users', 'users'], ['orders', 'orders']]);
+  const files = [{
+    file: 'src/app.ts',
+    text: `
+import {
+  users,
+  orders,
+} from '@app/db/schema';
+const result = await db.select().from(orders);
+`,
+  }];
+  const usage = findUsage(schema, files, { drizzleTables });
+  assert.deepEqual(usage.map((u) => u.table), ['orders']);
+});
+
+test('usage: Drizzle local variable with a table name but no import does not count', () => {
+  const schema = makeSchema([{ name: 'users' }]);
+  const drizzleTables = new Map([['users', 'users']]);
+  const files = [{
+    file: 'src/app.ts',
+    text: `
+const users = [{ id: 1 }];
+const result = await db.select().from(users);
+`,
+  }];
+  const usage = findUsage(schema, files, { drizzleTables });
+  assert.equal(usage.length, 0);
+});
+
+test('usage: Drizzle with: relation names resolve through drizzleRelationMap', () => {
+  const schema = makeSchema([{ name: 'users' }, { name: 'posts' }]);
+  const drizzleTables = new Map([['users', 'users'], ['posts', 'posts']]);
+  const drizzleRelations = new Map([['users.posts', { table: 'posts', var: 'posts' }]]);
+  const files = [{
+    file: 'src/app.ts',
+    text: `
+const result = await db.query.users.findMany({ with: { posts: true } });
+`,
+  }];
+  const usage = findUsage(schema, files, { drizzleTables, drizzleRelations });
+  const tables = usage.map(u => u.table).sort();
+  assert.deepEqual(tables, ['posts', 'users']);
 });
 
 // ---------------------------------------------------------------------------

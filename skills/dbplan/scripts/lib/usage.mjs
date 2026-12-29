@@ -612,7 +612,9 @@ function findSupabaseUsage(text, schema, lineStarts) {
 }
 
 // Prisma: prisma.model.findMany/create/update/delete etc.
-// Also detects nested include/select for related tables.
+// Also detects nested include/select for related tables. A call followed by
+// .useMutation()/.useQuery() is a tRPC hook on a router procedure, not a
+// Prisma client call, so it does not count.
 function findPrismaUsage(text, schema, prismaModels, prismaRelations, lineStarts) {
   if (!prismaModels || prismaModels.size === 0) return [];
   const results = [];
@@ -630,11 +632,27 @@ function findPrismaUsage(text, schema, prismaModels, prismaRelations, lineStarts
         modelName,
         tableId,
         regex: new RegExp(
-          `\\b\\w+(?:\\.\\w+)*\\.${escapeRegex(clientName)}\\.(findMany|findFirst|findUnique|findUniqueOrThrow|findFirstOrThrow|create|createMany|update|updateMany|upsert|delete|deleteMany|count|aggregate|groupBy)\\b`,
+          `\\b\\w+(?:\\.\\w+)*\\.${escapeRegex(clientName)}\\.(findMany|findFirst|findUnique|findUniqueOrThrow|findFirstOrThrow|create|createMany|update|updateMany|upsert|delete|deleteMany|count|aggregate|groupBy)\\b(?!\\s*\\.\\s*use[A-Z])`,
           'g'
         ),
       });
     }
+  }
+
+  // Relation fields per model, with the target model name so the nested walk
+  // can follow the query's model context. tableId -> model name, first wins.
+  const modelOfTable = new Map();
+  for (const [modelName, tableId] of prismaModels) {
+    if (!modelOfTable.has(tableId)) modelOfTable.set(tableId, modelName);
+  }
+  const relsByModel = new Map();
+  for (const [key, targetTableId] of prismaRelations || []) {
+    const dot = key.indexOf('.');
+    if (dot < 0) continue;
+    const model = key.slice(0, dot);
+    const field = key.slice(dot + 1);
+    if (!relsByModel.has(model)) relsByModel.set(model, new Map());
+    relsByModel.get(model).set(field, { tableId: targetTableId, modelName: modelOfTable.get(targetTableId) });
   }
 
   for (const { clientName, modelName, tableId, regex } of modelPatterns) {
@@ -663,7 +681,21 @@ function findPrismaUsage(text, schema, prismaModels, prismaRelations, lineStarts
       if (prismaRelations && prismaRelations.size > 0) {
         const chainEnd = findChainEnd(text, matchIdx + m[0].length);
         const chain = text.slice(matchIdx, chainEnd);
-        const nested = findPrismaNestedRelations(chain, modelName, prismaRelations, schema, op);
+        const nested = [];
+        const seen = new Set();
+        const ctx = {
+          parentOp: op,
+          relsOf: (model) => relsByModel.get(model) || new Map(),
+          add: (targetTableId, nestedOp) => {
+            const target = schema.tables.find((t) => t.id === targetTableId);
+            if (!target) return;
+            const k = `${target.id}|${nestedOp}`;
+            if (seen.has(k)) return;
+            seen.add(k);
+            nested.push({ tableId: target.id, op: nestedOp });
+          },
+        };
+        walkPrismaRelations(chain, modelName, ctx, 0);
         for (const n of nested) {
           results.push({
             table: n.tableId,
@@ -680,130 +712,281 @@ function findPrismaUsage(text, schema, prismaModels, prismaRelations, lineStarts
   return results;
 }
 
-// Find nested relation references in a Prisma query chain.
-// Looks for include: { field: ... }, select: { field: ... }, and nested writes.
-function findPrismaNestedRelations(chain, modelName, prismaRelations, schema, parentOp) {
-  const results = [];
-  const seen = new Set();
-
-  // Match: fieldName: true, fieldName: {, fieldName: { include/select/create/update: ...
-  // Look for "Model.field" keys in prismaRelations that appear in the chain
-  for (const [key, targetTableId] of prismaRelations) {
-    const dotIdx = key.indexOf('.');
-    if (dotIdx < 0) continue;
-    const keyModel = key.slice(0, dotIdx);
-    const fieldName = key.slice(dotIdx + 1);
-
-    // Only match relations from the current model (or nested models)
-    // For simplicity, match any relation field name that appears as a key
-    const re = new RegExp(`\\b${escapeRegex(fieldName)}\\s*:\\s*(true|\\{)`, 'g');
-    let m;
-    while ((m = re.exec(chain)) !== null) {
-      const targetTable = schema.tables.find(t => t.id === targetTableId);
-      if (!targetTable) continue;
-
-      // Determine op: nested create/update = write, include/select = read
-      const afterMatch = chain.slice(m.index + m[0].length);
-      let nestedOp = 'read';
-      if (parentOp === 'write' || parentOp === 'delete') {
-        // Check if this is a nested write (create/update/delete inside)
-        const nestedChainEnd = findChainEnd(chain, m.index);
-        const nestedChain = chain.slice(m.index, nestedChainEnd);
-        if (/\b(create|createMany|update|updateMany|upsert|delete|deleteMany|connectOrCreate)\s*:/.test(nestedChain)) {
-          nestedOp = 'write';
-        } else {
-          nestedOp = parentOp === 'delete' ? 'delete' : 'write';
-        }
-      }
-
-      const dedupKey = `${targetTableId}|${nestedOp}`;
-      if (seen.has(dedupKey)) continue;
-      seen.add(dedupKey);
-
-      results.push({ tableId: targetTableId, op: nestedOp });
-      break; // One match per relation field is enough
+// The index of the bracket closing the one at openIdx, or -1.
+function matchingClose(text, openIdx) {
+  const pairs = { '(': ')', '{': '}', '[': ']' };
+  const stack = [text[openIdx]];
+  for (let i = openIdx + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(' || ch === '{' || ch === '[') stack.push(ch);
+    else if (ch === ')' || ch === '}' || ch === ']') {
+      const open = stack.pop();
+      if (!open || pairs[open] !== ch) return -1;
+      if (stack.length === 0) return i;
     }
   }
+  return -1;
+}
 
-  return results;
+// The top-level entries of an object literal's inside, as { key, value }.
+function objectEntries(text) {
+  const entries = [];
+  let depth = 0;
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '(' || ch === '{' || ch === '[') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ')' || ch === '}' || ch === ']') {
+      depth--;
+      i++;
+      continue;
+    }
+    if (depth === 0) {
+      const m = /^\s*([A-Za-z_$][\w$]*)\s*:/.exec(text.slice(i));
+      if (m) {
+        const valueStart = i + m[0].length;
+        let j = valueStart;
+        let d = 0;
+        while (j < n) {
+          const c2 = text[j];
+          if (c2 === '(' || c2 === '{' || c2 === '[') d++;
+          else if (c2 === ')' || c2 === '}' || c2 === ']') {
+            if (d === 0) break;
+            d--;
+          } else if (c2 === ',' && d === 0) break;
+          j++;
+        }
+        entries.push({ key: m[1], value: text.slice(valueStart, j) });
+        i = j + 1;
+        continue;
+      }
+    }
+    i++;
+  }
+  return entries;
+}
+
+// Walk a Prisma query argument object with its model context. A key that is
+// a relation field of the current model reads that relation's table, and the
+// walk continues inside its value with the target model. Any other key is
+// walked with the same model, so where:/select:/include: wrappers are seen
+// through but a relation field name of another model never matches.
+function walkPrismaRelations(text, modelName, ctx, depth) {
+  if (depth > 6 || !modelName) return;
+  // a Prisma query argument is an object literal; arrays nest inside it
+  const openIdx = text.indexOf('{');
+  if (openIdx < 0) return;
+  const closeIdx = matchingClose(text, openIdx);
+  if (closeIdx < 0) return;
+  const inner = text.slice(openIdx + 1, closeIdx);
+  for (const entry of objectEntries(inner)) {
+    const rel = ctx.relsOf(modelName).get(entry.key);
+    if (rel) {
+      ctx.add(rel.tableId, ctx.parentOp === 'read' ? 'read' : 'write');
+      walkPrismaRelations(entry.value, rel.modelName, ctx, depth + 1);
+    } else {
+      walkPrismaRelations(entry.value, modelName, ctx, depth + 1);
+    }
+  }
 }
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// ---------------------------------------------------------------------------
+// Import bindings (for Drizzle table references)
+// ---------------------------------------------------------------------------
+
+// The imports of one file: named bindings as { local, imported } and the
+// local names of namespace imports. The module path is not checked; a name
+// only resolves when it matches a known table variable.
+function parseImportBindings(text) {
+  const named = [];
+  const namespaces = [];
+  const re = /\bimport\s+([\s\S]*?)\s+from\s*['"][^'"\n]+['"]/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const clause = m[1].replace(/^\s*type\s+/, '');
+    const ns = clause.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/);
+    if (ns) namespaces.push(ns[1]);
+    const braces = clause.match(/\{([\s\S]*)\}/);
+    if (braces) {
+      for (const item of braces[1].split(',')) {
+        const s = item.trim().replace(/^type\s+/, '');
+        if (!s) continue;
+        const am = s.match(/^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/);
+        if (!am) continue;
+        named.push({ local: am[2] || am[1], imported: am[1] });
+      }
+    }
+  }
+  return { named, namespaces };
+}
+
+// The table expressions this file can reference, resolved through its
+// imports: `import { users as usersTable }` gives usersTable, `import * as
+// schema` gives schema.users. A local variable that merely has a table's
+// name is not resolved.
+function resolveDrizzleLocals(text, drizzleTables) {
+  const out = new Map();
+  const { named, namespaces } = parseImportBindings(text);
+  for (const b of named) {
+    const id = drizzleTables.get(b.imported);
+    if (id !== undefined && !out.has(b.local)) out.set(b.local, id);
+  }
+  for (const ns of namespaces) {
+    for (const [varName, id] of drizzleTables) {
+      const expr = `${ns}.${varName}`;
+      if (!out.has(expr)) out.set(expr, id);
+    }
+  }
+  return out;
+}
+
+// Map of "sourceVar.field" -> { table, var } from the relations() calls of
+// the Drizzle schema files. Used to resolve db.query.x.findMany({ with: ... }).
+export function drizzleRelationMap(files, drizzleTables) {
+  const result = new Map();
+  if (!drizzleTables || !drizzleTables.size) return result;
+  for (const f of files) {
+    const re = /\brelations\(\s*([A-Za-z_$][\w$]*)\s*,[\s\S]*?=>[\s\S]*?\(\s*\{([\s\S]*?)\}\s*\)\s*\)/g;
+    let m;
+    while ((m = re.exec(f.text)) !== null) {
+      const sourceVar = m[1];
+      if (!drizzleTables.has(sourceVar)) continue;
+      const fre = /([A-Za-z_$][\w$]*)\s*:\s*(?:many|one)\(\s*([A-Za-z_$][\w$]*)/g;
+      let fm;
+      while ((fm = fre.exec(m[2])) !== null) {
+        const table = drizzleTables.get(fm[2]);
+        if (table === undefined) continue;
+        result.set(`${sourceVar}.${fm[1]}`, { table, var: fm[2] });
+      }
+    }
+  }
+  return result;
+}
+
+// The position of the } matching the { at openIdx, or -1.
+function matchingBrace(text, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+// The top-level entries of an object literal body, as { key, value }.
+function topLevelEntries(body) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= body.length; i++) {
+    const ch = body[i];
+    if (ch === '{' || ch === '(' || ch === '[') depth++;
+    else if (ch === '}' || ch === ')' || ch === ']') depth--;
+    else if ((ch === ',' || i === body.length) && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  const out = [];
+  for (const p of parts) {
+    const m = p.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*([\s\S]*?)\s*$/);
+    if (m) out.push({ key: m[1], value: m[2] });
+  }
+  return out;
+}
+
+// The tables read through `with: { relation: true | { ... } }` blocks of a
+// db.query.<sourceVar> chain. Relation names resolve through drizzleRelations;
+// a key that is itself a table variable name counts too.
+function findDrizzleWithTables(chain, sourceVar, drizzleTables, drizzleRelations, schema, depth = 0) {
+  const out = [];
+  if (depth > 4) return out;
+  const re = /\bwith\s*:\s*\{/g;
+  let m;
+  while ((m = re.exec(chain)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    const closeIdx = matchingBrace(chain, openIdx);
+    if (closeIdx < 0) break;
+    const body = chain.slice(openIdx + 1, closeIdx);
+    for (const entry of topLevelEntries(body)) {
+      const rel = drizzleRelations ? drizzleRelations.get(`${sourceVar}.${entry.key}`) : undefined;
+      if (rel) {
+        const t = schema.tables.find((x) => x.id === rel.table);
+        if (t) out.push(t.id);
+        if (entry.value.includes('{')) {
+          out.push(...findDrizzleWithTables(entry.value, rel.var, drizzleTables, drizzleRelations, schema, depth + 1));
+        }
+        continue;
+      }
+      const direct = drizzleTables.get(entry.key);
+      if (direct !== undefined) {
+        const t = schema.tables.find((x) => x.id === direct);
+        if (t) out.push(t.id);
+      }
+    }
+    re.lastIndex = closeIdx + 1;
+  }
+  return out;
+}
+
 // Drizzle: db.select().from(orders), db.insert(orders), db.update(orders),
-// db.delete(orders), db.query.orders.findMany()
-function findDrizzleUsage(text, schema, drizzleTables, lineStarts) {
+// db.delete(orders), db.query.orders.findMany(). Value references count only
+// when the name comes from an import of the schema in this file; db.query.
+// keys are property names of the schema object, so the exported names apply.
+function findDrizzleUsage(text, schema, drizzleTables, drizzleRelations, lineStarts) {
   if (!drizzleTables || drizzleTables.size === 0) return [];
   const results = [];
 
-  // Pre-compile patterns for each table variable
-  const patterns = [];
-  for (const [varName, tableId] of drizzleTables) {
-    const table = schema.tables.find(t => t.id === tableId);
+  for (const [expr, tableId] of resolveDrizzleLocals(text, drizzleTables)) {
+    const table = schema.tables.find((t) => t.id === tableId);
     if (!table) continue;
-    const esc = escapeRegex(varName);
-    patterns.push({
-      varName,
-      tableId: table.id,
-      fromRe: new RegExp(`\\.from\\(\\s*${esc}\\s*\\)`, 'g'),
-      insertRe: new RegExp(`\\.insert\\(\\s*${esc}\\s*\\)`, 'g'),
-      updateRe: new RegExp(`\\.update\\(\\s*${esc}\\s*\\)`, 'g'),
-      deleteRe: new RegExp(`\\.delete\\(\\s*${esc}\\s*\\)`, 'g'),
-      queryRe: new RegExp(`\\.query\\.${esc}\\.`, 'g'),
-      joinRe: new RegExp(`\\b(?:leftJoin|rightJoin|innerJoin|fullJoin|join)\\(\\s*${esc}\\b`, 'g'),
-    });
-  }
-
-  for (const p of patterns) {
-    // Check each pattern type
+    const esc = escapeRegex(expr);
     const checks = [
-      { re: p.fromRe, op: 'read' },
-      { re: p.insertRe, op: 'write' },
-      { re: p.updateRe, op: 'write' },
-      { re: p.deleteRe, op: 'delete' },
-      { re: p.queryRe, op: 'read' },
-      { re: p.joinRe, op: 'read' },
+      { re: new RegExp(`\\.from\\(\\s*${esc}\\s*\\)`, 'g'), op: 'read' },
+      { re: new RegExp(`\\.insert\\(\\s*${esc}\\s*\\)`, 'g'), op: 'write' },
+      { re: new RegExp(`\\.update\\(\\s*${esc}\\s*\\)`, 'g'), op: 'write' },
+      { re: new RegExp(`\\.delete\\(\\s*${esc}\\s*\\)`, 'g'), op: 'delete' },
+      { re: new RegExp(`\\b(?:leftJoin|rightJoin|innerJoin|fullJoin|join)\\(\\s*${esc}\\b`, 'g'), op: 'read' },
     ];
-
     for (const { re, op } of checks) {
       let m;
       while ((m = re.exec(text)) !== null) {
-        const line = lineAt(lineStarts, m.index);
         results.push({
-          table: p.tableId,
-          line,
+          table: table.id,
+          line: lineAt(lineStarts, m.index),
           op,
           how: 'drizzle',
           columns: [],
         });
+      }
+    }
+  }
 
-        // For db.query.X.findMany({ with: { ... } }), check nested relations
-        if (re === p.queryRe) {
-          const chainEnd = findChainEnd(text, m.index + m[0].length);
-          const chain = text.slice(m.index, chainEnd);
-          const withMatch = chain.match(/\bwith\s*:\s*\{([^}]*)\}/);
-          if (withMatch) {
-            // Look for known table variable names as keys in the with block
-            for (const [otherVar, otherTableId] of drizzleTables) {
-              if (otherVar === p.varName) continue;
-              const keyRe = new RegExp(`\\b${escapeRegex(otherVar)}\\s*:`, 'g');
-              if (keyRe.test(withMatch[1])) {
-                const otherTable = schema.tables.find(t => t.id === otherTableId);
-                if (otherTable) {
-                  results.push({
-                    table: otherTable.id,
-                    line,
-                    op: 'read',
-                    how: 'drizzle',
-                    columns: [],
-                  });
-                }
-              }
-            }
-          }
-        }
+  for (const [varName, tableId] of drizzleTables) {
+    const table = schema.tables.find((t) => t.id === tableId);
+    if (!table) continue;
+    const queryRe = new RegExp(`\\.query\\.${escapeRegex(varName)}\\.`, 'g');
+    let m;
+    while ((m = queryRe.exec(text)) !== null) {
+      const line = lineAt(lineStarts, m.index);
+      results.push({ table: table.id, line, op: 'read', how: 'drizzle', columns: [] });
+      const chainEnd = findChainEnd(text, m.index + m[0].length);
+      const chain = text.slice(m.index, chainEnd);
+      for (const nestedId of findDrizzleWithTables(chain, varName, drizzleTables, drizzleRelations, schema)) {
+        results.push({ table: nestedId, line, op: 'read', how: 'drizzle', columns: [] });
       }
     }
   }
@@ -855,7 +1038,7 @@ function findKnexUsage(text, schema, lineStarts) {
 // ---------------------------------------------------------------------------
 
 export function findUsage(schema, files, options = {}) {
-  const { prismaModels, drizzleTables, prismaRelations } = options;
+  const { prismaModels, drizzleTables, prismaRelations, drizzleRelations } = options;
   const usageMap = new Map(); // key: table|file|op|how -> { table, file, line, op, how, columns }
 
   // Pre-build a table lookup map for faster matching
@@ -926,7 +1109,7 @@ export function findUsage(schema, files, options = {}) {
 
     // 4. Drizzle (uses stripped text)
     if (drizzleTables) {
-      for (const u of findDrizzleUsage(strippedText, schema, drizzleTables, lineStarts)) {
+      for (const u of findDrizzleUsage(strippedText, schema, drizzleTables, drizzleRelations, lineStarts)) {
         fileUsage.push({ ...u, file });
       }
     }

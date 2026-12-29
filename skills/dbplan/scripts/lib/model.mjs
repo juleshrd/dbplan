@@ -168,20 +168,42 @@ function normalizeTable(t, dialect) {
   t.triggers = dedupeBy(Array.isArray(t.triggers) ? t.triggers : [], (tr) => tr.name);
   t.definition = t.definition ?? null;
   t.dependsOn = Array.isArray(t.dependsOn) ? [...t.dependsOn] : [];
+  t.options = t.options ?? null;
+  t.partitions = t.partitions ?? 0;
   t.stats = t.stats ?? null;
   t.file = t.file ?? null;
   t.line = t.line ?? null;
 }
 
-function ensureExternal(schema, refId, referrer) {
-  if (refId === null || refId === undefined || refId === '') return;
-  if (findTable(schema, refId)) return;
-  const id = String(refId);
-  const dot = id.indexOf('.');
-  const schemaName = dot >= 0 ? id.slice(0, dot) : defaultSchema(schema.dialect);
-  const name = dot >= 0 ? id.slice(dot + 1) : id;
-  schema.tables.push({
-    id,
+// The table a written reference points at, or null. Accepts a canonical id, a
+// bare name and schema.name text (public.profiles resolves to the table whose
+// id is "profiles"). No bare-name fallback for dotted refs: auth.users must
+// not link to a public.users.
+export function resolveTableRef(schema, ref) {
+  if (ref === null || ref === undefined || ref === '') return null;
+  const direct = findTable(schema, ref);
+  if (direct) return direct;
+  const s = String(ref);
+  const dot = s.indexOf('.');
+  if (dot > 0) {
+    const viaId = findTable(schema, tableId(s.slice(0, dot), s.slice(dot + 1)));
+    if (viaId) return viaId;
+  }
+  return null;
+}
+
+// Finds the table a reference points at, or adds an external stub for it.
+// Returns the table (existing or new), or null when the ref is empty.
+export function ensureExternal(schema, refId, referrer) {
+  if (refId === null || refId === undefined || refId === '') return null;
+  const found = resolveTableRef(schema, refId);
+  if (found) return found;
+  const s = String(refId);
+  const dot = s.indexOf('.');
+  const schemaName = dot >= 0 ? s.slice(0, dot) : defaultSchema(schema.dialect);
+  const name = dot >= 0 ? s.slice(dot + 1) : s;
+  const table = {
+    id: tableId(schemaName, name),
     schema: schemaName,
     name,
     kind: 'table',
@@ -198,10 +220,14 @@ function ensureExternal(schema, refId, referrer) {
     triggers: [],
     definition: null,
     dependsOn: [],
+    options: null,
+    partitions: 0,
     stats: null,
     file: referrer ? referrer.file ?? null : null,
     line: referrer ? referrer.line ?? null : null,
-  });
+  };
+  schema.tables.push(table);
+  return table;
 }
 
 // Adds external tables for unknown refs, fills refColumns from the target's
@@ -237,23 +263,35 @@ export function finalize(schema) {
   for (const t of [...schema.tables]) {
     for (const fk of t.foreignKeys) {
       if (fk.refTable === null || fk.refTable === undefined) continue;
-      const target = findTable(schema, fk.refTable);
+      const target = resolveTableRef(schema, fk.refTable);
       if (target) {
         fk.refTable = target.id;
-        if (!fk.refColumns || fk.refColumns.length === 0) fk.refColumns = [...(target.primaryKey || [])];
+        if (!fk.refColumns || fk.refColumns.length === 0) {
+          fk.refColumns =
+            target.primaryKey && target.primaryKey.length
+              ? [...target.primaryKey]
+              : target.external
+                ? ['id']
+                : [];
+        }
       } else {
-        ensureExternal(schema, fk.refTable, t);
+        const stub = ensureExternal(schema, fk.refTable, t);
+        if (stub) {
+          fk.refTable = stub.id;
+          if (!fk.refColumns || fk.refColumns.length === 0) fk.refColumns = ['id'];
+        }
       }
     }
     if (t.kind === 'view' || t.kind === 'materialized_view') {
       const deps = [];
       for (const d of t.dependsOn) {
-        const target = findTable(schema, d);
+        const target = resolveTableRef(schema, d);
         if (target) {
-          if (!deps.includes(target.id)) deps.push(target.id);
+          if (!idEq(target.id, t.id) && !deps.includes(target.id)) deps.push(target.id);
         } else {
-          ensureExternal(schema, d, t);
-          if (!deps.includes(d)) deps.push(d);
+          const stub = ensureExternal(schema, d, t);
+          const id = stub ? stub.id : d;
+          if (!deps.includes(id)) deps.push(id);
         }
       }
       t.dependsOn = deps;
@@ -279,16 +317,21 @@ export function finalize(schema) {
     }
   }
 
-  // function table lists: canonical ids, deduped
+  // function table lists: only ids of tables in the schema survive. Words
+  // that are not tables (column names, SELECT INTO variables, OLD./NEW.
+  // references) are dropped here, at finalize, when the whole table set is
+  // known and written refs resolve against it.
   for (const f of schema.functions) {
     const tabs = [];
     for (const d of f.tables || []) {
-      const target = findTable(schema, d);
-      const id = target ? target.id : d;
-      if (!tabs.includes(id)) tabs.push(id);
+      const target = resolveTableRef(schema, d);
+      if (!target) continue;
+      if (!tabs.includes(target.id)) tabs.push(target.id);
     }
     f.tables = tabs;
   }
+
+  if (schema.codeHints === undefined) schema.codeHints = null;
 
   schema.warnings = dedupeBy(schema.warnings, (w) => JSON.stringify([w.file, w.line, w.message]));
   return schema;

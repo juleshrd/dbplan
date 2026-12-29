@@ -5,7 +5,7 @@
 // Signatures: docs/contract.md. Zero dependencies, Node 18+, ES modules.
 
 import { tokenize, splitStatements } from './sql-tokens.mjs';
-import { tableId, findTable, findColumn, matchEnum, defaultSchema, idEq, sameName } from './model.mjs';
+import { tableId, findTable, findColumn, matchEnum, defaultSchema, idEq, sameName, ensureExternal } from './model.mjs';
 
 // ---------------------------------------------------------------------------
 // small helpers
@@ -183,6 +183,8 @@ function newTable(schema, ident, file, line, dialect) {
     triggers: [],
     definition: null,
     dependsOn: [],
+    options: null,
+    partitions: 0,
     stats: null,
     file: file ?? null,
     line: line ?? null,
@@ -271,7 +273,7 @@ function refKeywordAllowed(tokens, k, w) {
     const p = tokens[k - 1];
     if (!p) return true;
     if (p.type === 'punct' && p.value === ';') return true;
-    return ['begin', 'end', 'then', 'else', 'loop', 'declare'].includes(wordOf(p) || '');
+    return ['begin', 'end', 'then', 'else', 'loop', 'declare', 'atomic'].includes(wordOf(p) || '');
   }
   return true;
 }
@@ -339,16 +341,32 @@ function findTableRefs(schema, tokens, currentSchema, dialect, keywords = ['from
 
   // Reads the table reference following position j (after FROM/JOIN/a comma).
   // Returns the position after the reference, or -1 when there is none.
-  const readRefAfter = (j, depth) => {
+  // allowParen: after INTO/UPDATE a (...) is a column list, not a table
+  // function, so the ref still counts and the group is skipped.
+  const readRefAfter = (j, depth, allowParen) => {
     if (isWord(tokens[j], 'only') || isWord(tokens[j], 'lateral')) j++;
     if (isPunct(tokens[j], '(')) return -1; // subquery: inner refs found by the scan
     const r = readIdentAt(tokens, j);
     if (!r) return -1;
-    if (isPunct(tokens[r.next], '(')) return -1; // table function: generate_series(...)
     if (depths[r.next - 1] !== depth) return -1;
+    if (isPunct(tokens[r.next], '(')) {
+      if (!allowParen) return -1; // table function: generate_series(...)
+      let d = 1;
+      let m = r.next + 1;
+      while (m < tokens.length && d > 0) {
+        if (isPunct(tokens[m], '(')) d++;
+        else if (isPunct(tokens[m], ')')) d--;
+        m++;
+      }
+      push(r.ref);
+      return m;
+    }
     push(r.ref);
     return r.next;
   };
+
+  // INTO/UPDATE/DELETE take a column list in parens; FROM/JOIN do not.
+  const parenOk = (w) => w === 'into' || w === 'update' || w === 'delete';
 
   for (let k = 0; k < tokens.length; k++) {
     const w = wordOf(tokens[k]);
@@ -356,12 +374,18 @@ function findTableRefs(schema, tokens, currentSchema, dialect, keywords = ['from
     if (!refKeywordAllowed(tokens, k, w)) continue;
     // EXTRACT(x FROM y) and friends: not a table reference
     if (w === 'from' && isPunct(tokens[k - 1], '(') && FROM_KEYWORD_GUARD.has(wordOf(tokens[k - 2]) || '')) continue;
+    // IS DISTINCT FROM x: not a table reference
+    if (w === 'from' && wordOf(tokens[k - 1]) === 'distinct') continue;
     const depth = depths[k];
     // scan the whole FROM clause at this depth: refs after FROM/JOIN and
-    // after commas (comma joins), until a clause keyword or the depth drops
+    // after commas (comma joins), until a clause keyword or the depth drops.
+    // INTO/UPDATE/DELETE take their table (plus a column list) and are done:
+    // continuing the scan would read SELECT-list or SET-clause commas as
+    // comma joins.
     let j = k + 1;
-    let next = readRefAfter(j, depth);
+    let next = readRefAfter(j, depth, parenOk(w));
     if (next > 0) j = next;
+    if (w !== 'from' && w !== 'join') continue;
     while (j < tokens.length) {
       const t = tokens[j];
       const dj = depths[j];
@@ -375,15 +399,16 @@ function findTableRefs(schema, tokens, currentSchema, dialect, keywords = ['from
         continue;
       }
       if (isPunct(t, ')')) break;
+      if (isPunct(t, ';')) break; // the clause ends with the statement
       const tw = wordOf(t);
       if (tw && FROM_CLAUSE_STOP.has(tw)) break;
       if (tw && keywords.includes(tw) && refKeywordAllowed(tokens, j, tw)) {
-        const nx = readRefAfter(j + 1, depth);
+        const nx = readRefAfter(j + 1, depth, parenOk(tw));
         j = nx > 0 ? nx : j + 1;
         continue;
       }
       if (isPunct(t, ',')) {
-        const nx = readRefAfter(j + 1, depth);
+        const nx = readRefAfter(j + 1, depth, false);
         j = nx > 0 ? nx : j + 1;
         continue;
       }
@@ -470,7 +495,8 @@ function readReferences(schema, st, cur, table, fk, file, dialect) {
 }
 
 // Parses one column definition from cur (all remaining tokens of the item).
-// Applies inline constraints to the table and returns the column.
+// Applies inline constraints to the table and returns the column. All indexes
+// are absolute: cur may sit anywhere in its token array.
 function parseColumnDef(schema, st, table, cur, file, dialect) {
   const nameTok = cur.peek();
   if (!isNameToken(nameTok)) throw new Error('column definition without a name');
@@ -478,6 +504,7 @@ function parseColumnDef(schema, st, table, cur, file, dialect) {
   const colName = nameTok.value;
   const col = newColumn(colName);
   const tokens = cur.tokens;
+  const base = cur.pos(); // first token after the column name
   let pendingName = null;
   let fk = null;
 
@@ -485,7 +512,7 @@ function parseColumnDef(schema, st, table, cur, file, dialect) {
   let split = tokens.length;
   {
     let depth = 0;
-    for (let k = 1; k < tokens.length; k++) {
+    for (let k = base; k < tokens.length; k++) {
       const t = tokens[k];
       if (isPunct(t, '(') || isPunct(t, '[')) {
         depth++;
@@ -501,7 +528,7 @@ function parseColumnDef(schema, st, table, cur, file, dialect) {
       }
     }
   }
-  if (split > 1) col.type = rawText(cur, 1, split);
+  if (split > base) col.type = rawText(cur, base, split);
 
   let k = split;
   while (k < tokens.length) {
@@ -558,7 +585,11 @@ function parseColumnDef(schema, st, table, cur, file, dialect) {
         }
         k++;
       }
-      if (k > start) col.default = rawText(cur, start, k);
+      if (k > start) {
+        // DEFAULT NULL means no default, not the text "NULL"
+        if (k === start + 1 && wordOf(tokens[start]) === 'null') col.default = null;
+        else col.default = rawText(cur, start, k);
+      }
       continue;
     }
     if (w === 'references') {
@@ -635,7 +666,11 @@ function parseColumnDef(schema, st, table, cur, file, dialect) {
     }
     if (w === 'auto_increment' || w === 'autoincrement') {
       k++;
-      col.generated = true;
+      // MySQL auto_increment is a default, not a generated column.
+      // SQLite AUTOINCREMENT is implied by INTEGER PRIMARY KEY: keyword only.
+      if (dialect === 'mysql' && w === 'auto_increment') {
+        col.default = col.default ? `${col.default} auto_increment` : 'auto_increment';
+      }
       continue;
     }
     if (w === 'comment') {
@@ -695,8 +730,8 @@ function parseColumnDef(schema, st, table, cur, file, dialect) {
   if (col.primaryKey && !table.primaryKey.some((c) => sameName(c, colName))) table.primaryKey.push(colName);
 
   // MySQL inline ENUM('a','b'): an enum with id table.column
-  if (dialect === 'mysql' && split > 1 && wordOf(tokens[1]) === 'enum') {
-    const e = 2;
+  if (dialect === 'mysql' && split > base && wordOf(tokens[base]) === 'enum') {
+    const e = base + 1;
     if (isPunct(tokens[e], '(')) {
       const sub = new Cur(tokens.slice(e), st.text);
       const inside = readParenTokens(sub);
@@ -719,21 +754,81 @@ function parseColumnDef(schema, st, table, cur, file, dialect) {
   return col;
 }
 
+// Postgres names an unnamed constraint after the table and its columns:
+// table_column_fkey, table_column_key, table_pkey, table_column_check.
+// A unique constraint over several columns uses all of them: t_a_b_key.
+function firstExprColumn(table, expression, dialect) {
+  const tokens = tokenize(expression || '', dialect);
+  for (const t of tokens) {
+    if (isNameToken(t) && findColumn(table, t.value)) return t.value;
+  }
+  const first = tokens.find((t) => isNameToken(t));
+  return first ? first.value : null;
+}
+
+// The name a constraint has, or would get by default in Postgres.
+function effectiveConstraintName(table, kind, entry, dialect) {
+  if (entry.name !== null && entry.name !== undefined) return entry.name;
+  if (kind === 'pk') return `${table.name}_pkey`;
+  if (kind === 'fk') {
+    const c = entry.columns && entry.columns[0];
+    return c ? `${table.name}_${c}_fkey` : null;
+  }
+  if (kind === 'unique') {
+    const cs = entry.columns || [];
+    return cs.length ? `${table.name}_${cs.join('_')}_key` : null;
+  }
+  if (kind === 'check') {
+    const c = firstExprColumn(table, entry.expression, dialect);
+    return c ? `${table.name}_${c}_check` : null;
+  }
+  return null;
+}
+
+// True when a constraint with this (effective) name already exists on the
+// table. Constraint names are unique per table in Postgres, defaults included.
+function constraintNameTaken(table, name, dialect) {
+  if (!name) return false;
+  const entries = [
+    ...table.foreignKeys.map((e) => ['fk', e]),
+    ...table.uniques.map((e) => ['unique', e]),
+    ...table.checks.map((e) => ['check', e]),
+  ];
+  if (table.primaryKey && table.primaryKey.length) entries.push(['pk', { name: null }]);
+  return entries.some(([kind, entry]) => {
+    const eff = effectiveConstraintName(table, kind, entry, dialect);
+    return eff !== null && sameName(eff, name);
+  });
+}
+
 // cur is at a table constraint keyword (constraint/primary/foreign/unique/
 // check/key/index/fulltext/spatial/like).
-function parseTableConstraint(schema, st, table, cur, file, dialect) {
+function parseTableConstraint(schema, st, table, cur, file, dialect, opts = {}) {
   let name = null;
+  let ifNotExists = !!opts.ifNotExists;
   if (isWord(cur.peek(), 'constraint')) {
     cur.next();
+    if (readIfNotExists(cur)) ifNotExists = true;
     const n = readNamePart(cur);
     if (n) name = n.name;
   }
   const w = wordOf(cur.peek());
 
+  // The same constraint given twice is an error in the database: warn and
+  // keep the first, unless IF NOT EXISTS was written.
+  const checkClash = (kind, entry) => {
+    const eff = effectiveConstraintName(table, kind, { name, ...entry }, dialect);
+    if (!eff || !constraintNameTaken(table, eff, dialect)) return false;
+    if (ifNotExists) return true;
+    warn(schema, file, st.line, `constraint "${eff}" already exists on table "${table.name}"`);
+    return true;
+  };
+
   if (w === 'primary') {
     cur.next();
     if (isWord(cur.peek(), 'key')) cur.next();
     const cols = readColumnList(cur);
+    if (checkClash('pk', {})) return;
     table.primaryKey = cols;
     for (const cn of cols) {
       const col = findColumn(table, cn);
@@ -748,6 +843,10 @@ function parseTableConstraint(schema, st, table, cur, file, dialect) {
     cur.next();
     if (isWord(cur.peek(), 'key')) cur.next();
     const cols = readColumnList(cur);
+    if (checkClash('fk', { columns: cols })) {
+      while (!cur.eof()) cur.next();
+      return;
+    }
     const fk = { name, columns: cols, refTable: null, refColumns: [], onDelete: null, onUpdate: null };
     if (isWord(cur.peek(), 'references')) readReferences(schema, st, cur, table, fk, file, dialect);
     table.foreignKeys.push(fk);
@@ -761,6 +860,7 @@ function parseTableConstraint(schema, st, table, cur, file, dialect) {
       if (n && !name) name = n.name;
     }
     const cols = readIndexColumns(cur);
+    if (checkClash('unique', { columns: cols })) return;
     table.uniques.push({ name, columns: cols });
     return;
   }
@@ -769,7 +869,9 @@ function parseTableConstraint(schema, st, table, cur, file, dialect) {
     if (isPunct(cur.peek(), '(')) {
       const inside = readParenTokens(cur);
       const c2 = new Cur(inside, st.text);
-      table.checks.push({ name, expression: rawText(c2, 0, inside.length) });
+      const expression = rawText(c2, 0, inside.length);
+      if (checkClash('check', { expression })) return;
+      table.checks.push({ name, expression });
     }
     return;
   }
@@ -843,7 +945,9 @@ function parseTableItems(schema, st, table, tokens, file, dialect) {
 }
 
 // Clauses after the CREATE TABLE body: INHERITS, WITH, table options, ...
-function readTableTrailing(schema, st, cur, table, file, dialect) {
+// inherited collects the INHERITS parent idents so createTable can copy their
+// columns in front of the table's own.
+function readTableTrailing(schema, st, cur, table, file, dialect, inherited) {
   const SKIP_OPTION = new Set([
     'engine', 'auto_increment', 'charset', 'collate', 'row_format', 'key_block_size',
     'union', 'insert_method', 'data', 'index', 'max_rows', 'min_rows', 'pack_keys',
@@ -853,7 +957,14 @@ function readTableTrailing(schema, st, cur, table, file, dialect) {
     const w = wordOf(cur.peek());
     if (w === 'inherits') {
       cur.next();
-      if (isPunct(cur.peek(), '(')) readParenTokens(cur); // parent columns not modeled
+      if (isPunct(cur.peek(), '(')) {
+        const inside = readParenTokens(cur);
+        for (const p of splitTopLevel(inside, ',')) {
+          const c = new Cur(p, st.text);
+          const parentIdent = readIdent(c);
+          if (parentIdent && inherited) inherited.push(parentIdent);
+        }
+      }
       continue;
     }
     if (w === 'with') {
@@ -962,6 +1073,11 @@ function readIfExists(cur) {
 
 function createTable(schema, st, cur, file, dialect, opts) {
   cur.next(); // table
+  // Temporary tables are scratch: left out of the map, silently.
+  if (opts && opts.temp) {
+    while (!cur.eof()) cur.next();
+    return;
+  }
   const ifNotExists = readIfNotExists(cur);
   const ident = readIdent(cur);
   if (!ident) throw new Error('CREATE TABLE without a name');
@@ -974,30 +1090,57 @@ function createTable(schema, st, cur, file, dialect, opts) {
   }
   if (isShadowName(schema, ident.name)) return; // fts shadow table in a dump
 
-  const table = newTable(schema, ident, file, st.line, dialect);
   const t = cur.peek();
+
+  // PARTITION OF: partitions are not tables of their own, the parent stands
+  // for them and counts them.
+  if (isWord(t, 'partition')) {
+    cur.next();
+    if (isWord(cur.peek(), 'of')) {
+      cur.next();
+      const parentIdent = readIdent(cur);
+      if (parentIdent) {
+        const refId = parentIdent.schema ? tableId(parentIdent.schema, parentIdent.name) : parentIdent.name;
+        const parent = ensureExternal(schema, refId, { file: file ?? null, line: st.line });
+        if (parent) parent.partitions = (parent.partitions || 0) + 1;
+      }
+    }
+    while (!cur.eof()) cur.next(); // FOR VALUES ...
+    return;
+  }
+
+  const table = newTable(schema, ident, file, st.line, dialect);
 
   if (isPunct(t, '(')) {
     const inside = readParenTokens(cur);
     parseTableItems(schema, st, table, inside, file, dialect);
   } else if (isWord(t, 'as') || isWord(t, 'select')) {
-    warn(schema, file, st.line, `columns of table "${ident.name}" are not known (CREATE TABLE AS)`);
+    // CREATE TABLE AS: a scratch table, left out of the map
     while (!cur.eof()) cur.next();
+    return;
   } else if (isWord(t, 'like')) {
     cur.next();
     copyColumnsFrom(schema, table, readIdent(cur), st, file, 'LIKE');
-  } else if (isWord(t, 'partition')) {
-    cur.next();
-    if (isWord(cur.peek(), 'of')) {
-      cur.next();
-      copyColumnsFrom(schema, table, readIdent(cur), st, file, 'PARTITION OF');
-    }
-    while (!cur.eof()) cur.next(); // FOR VALUES ...
   } else if (isWord(t, 'of')) {
     while (!cur.eof()) cur.next(); // typed table: not read
   }
 
-  readTableTrailing(schema, st, cur, table, file, dialect);
+  const inherited = [];
+  readTableTrailing(schema, st, cur, table, file, dialect, inherited);
+  // INHERITS: parent columns come first, own columns after; constraints and
+  // indexes are not inherited.
+  if (inherited.length) {
+    const copied = [];
+    for (const parentIdent of inherited) {
+      const parent = findTable(schema, parentIdent.schema ? tableId(parentIdent.schema, parentIdent.name) : parentIdent.name);
+      if (!parent) {
+        warn(schema, file, st.line, `columns of table "${table.name}" are not known (created INHERITS "${parentIdent.name}")`);
+        continue;
+      }
+      for (const c of parent.columns) copied.push({ ...c, primaryKey: false, unique: false });
+    }
+    if (copied.length) table.columns = [...copied, ...table.columns];
+  }
   schema.tables.push(table);
   matchColumnEnums(schema, table);
 }
@@ -1039,13 +1182,31 @@ function createVirtualTable(schema, st, cur, file, dialect) {
 // indexes
 // ---------------------------------------------------------------------------
 
+// The name Postgres gives an index created without one: table_columns_idx.
+// A plain column contributes its name; an expression contributes its first
+// word, so an index on lower(email) is named ..._lower_... like Postgres.
+function defaultIndexName(table, columns) {
+  const parts = (columns || []).map((c) => {
+    const s = String(c ?? '');
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) return s;
+    const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s);
+    return m ? m[0] : 'expr';
+  });
+  return `${table.name}_${parts.join('_')}_idx`;
+}
+
 function createIndex(schema, st, cur, file, dialect, opts) {
   cur.next(); // index
   if (isWord(cur.peek(), 'concurrently')) cur.next();
   const ifNotExists = readIfNotExists(cur);
-  const nameIdent = readIdent(cur);
-  if (!nameIdent) throw new Error('CREATE INDEX without a name');
-  const idxName = nameIdent.name;
+  // The name is optional in Postgres: CREATE INDEX ON t (col) picks a
+  // default name from the table and its columns.
+  let idxName = null;
+  if (!isWord(cur.peek(), 'on')) {
+    const nameIdent = readIdent(cur);
+    if (!nameIdent) throw new Error('CREATE INDEX without a name');
+    idxName = nameIdent.name;
+  }
   if (!isWord(cur.peek(), 'on')) throw new Error('CREATE INDEX without ON');
   cur.next();
   if (isWord(cur.peek(), 'only')) cur.next();
@@ -1053,14 +1214,8 @@ function createIndex(schema, st, cur, file, dialect, opts) {
   if (!tableIdent) throw new Error('CREATE INDEX without a table');
   const table = findTable(schema, tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name);
   if (!table) {
-    warn(schema, file, st.line, `index "${idxName}" on unknown table "${tableIdent.name}"`);
+    warn(schema, file, st.line, `index ${idxName ? `"${idxName}"` : 'without a name'} on unknown table "${tableIdent.name}"`);
     while (!cur.eof()) cur.next();
-    return;
-  }
-  const exists = table.indexes.some((i) => i.name === idxName) || table.uniques.some((u) => u.name === idxName);
-  if (exists) {
-    if (ifNotExists) return;
-    warn(schema, file, st.line, `index "${idxName}" already exists`);
     return;
   }
   let method = opts.method ?? null;
@@ -1114,6 +1269,13 @@ function createIndex(schema, st, cur, file, dialect, opts) {
     }
     cur.next();
   }
+  if (!idxName) idxName = defaultIndexName(table, columns);
+  const exists = table.indexes.some((i) => i.name === idxName) || table.uniques.some((u) => u.name === idxName);
+  if (exists) {
+    if (ifNotExists) return;
+    warn(schema, file, st.line, `index "${idxName}" already exists`);
+    return;
+  }
   table.indexes.push({ name: idxName, columns, unique: !!opts.unique, where, method });
 }
 
@@ -1141,17 +1303,121 @@ function dropIndex(schema, st, cur, file, dialect) {
     for (const t of schema.tables) {
       if (onTable && !idEq(t.id, tableId(onTable.schema, onTable.name)) && !idEq(t.name, onTable.name)) continue;
       const before = t.indexes.length + t.uniques.length;
-      t.indexes = t.indexes.filter((i) => i.name !== name);
-      if (dialect === 'mysql') t.uniques = t.uniques.filter((u) => u.name !== name);
+      t.indexes = t.indexes.filter((i) => !indexNameMatches(i, name));
+      // a unique constraint backs an index of the same name
+      t.uniques = t.uniques.filter((u) => !sameName(effectiveConstraintName(t, 'unique', u, dialect), name));
       if (t.indexes.length + t.uniques.length < before) removed = true;
     }
     if (!removed && !ifExists) warn(schema, file, st.line, `index "${name}" not found`);
   }
 }
 
+// An index matches by explicit name, or by the default name of an unnamed
+// one (MySQL names an unnamed KEY after its first column).
+function indexNameMatches(idx, name) {
+  if (idx.name !== null && idx.name !== undefined) return sameName(idx.name, name);
+  const first = idx.columns && idx.columns[0];
+  return !!first && sameName(first, name);
+}
+
 // ---------------------------------------------------------------------------
 // views
 // ---------------------------------------------------------------------------
+
+// WITH (security_invoker=on, ...): returns { security_invoker: bool } or null.
+function parseViewOptions(inside, st) {
+  let options = null;
+  for (const item of splitTopLevel(inside, ',')) {
+    const c = new Cur(item, st.text);
+    const n = readNamePart(c);
+    if (!n) continue;
+    if (isPunct(c.peek(), '=')) c.next();
+    const v = c.peek();
+    const val = v ? String(v.value).toLowerCase() : '';
+    if (n.name.toLowerCase() === 'security_invoker') {
+      if (!options) options = {};
+      options.security_invoker = ['on', 'true', 'yes', '1'].includes(val);
+    }
+  }
+  return options;
+}
+
+// A select item is simple when it is a (possibly qualified) column name with
+// an optional alias: id, p.id, id AS x, p.id x. Anything else (expressions,
+// functions, *) gives no column.
+function simpleSelectName(tokens) {
+  let expr = tokens;
+  let alias = null;
+  for (let k = 0; k < tokens.length; k++) {
+    if (isWord(tokens[k], 'as') && k + 2 === tokens.length && isNameToken(tokens[k + 1])) {
+      alias = tokens[k + 1].value;
+      expr = tokens.slice(0, k);
+      break;
+    }
+  }
+  if (!alias && tokens.length >= 2) {
+    const n = tokens.length;
+    if (isNameToken(tokens[n - 1]) && isNameToken(tokens[n - 2])) {
+      alias = tokens[n - 1].value;
+      expr = tokens.slice(0, n - 1);
+    }
+  }
+  if (!expr.length) return null;
+  let expectName = true;
+  let last = null;
+  for (const t of expr) {
+    if (expectName) {
+      if (!isNameToken(t)) return null;
+      last = t.value;
+      expectName = false;
+    } else {
+      if (!isPunct(t, '.')) return null;
+      expectName = true;
+    }
+  }
+  if (expectName) return null; // trailing dot
+  return alias ?? last;
+}
+
+// Columns of a view from its select list, when the items are simple. The type
+// is not knowable from a select list, so it stays "".
+function readViewColumns(selectTokens) {
+  const columns = [];
+  let depth = 0;
+  let sel = -1;
+  for (let i = 0; i < selectTokens.length; i++) {
+    const t = selectTokens[i];
+    if (isPunct(t, '(')) depth++;
+    else if (isPunct(t, ')')) depth--;
+    else if (depth === 0 && isWord(t, 'select')) {
+      sel = i;
+      break;
+    }
+  }
+  if (sel < 0) return columns;
+  const list = [];
+  depth = 0;
+  for (let j = sel + 1; j < selectTokens.length; j++) {
+    const t = selectTokens[j];
+    if (isPunct(t, '(')) {
+      depth++;
+      list.push(t);
+      continue;
+    }
+    if (isPunct(t, ')')) {
+      depth--;
+      list.push(t);
+      continue;
+    }
+    if (depth === 0 && isWord(t, 'from')) break;
+    list.push(t);
+  }
+  for (const item of splitTopLevel(list, ',')) {
+    const name = simpleSelectName(item);
+    if (name) columns.push(newColumn(name));
+  }
+  return columns;
+}
 
 function createView(schema, st, cur, file, dialect, opts) {
   cur.next(); // view
@@ -1182,6 +1448,12 @@ function createView(schema, st, cur, file, dialect, opts) {
       })
       .filter(Boolean);
   }
+  // WITH (security_invoker=on, ...) comes before AS
+  let options = null;
+  if (isWord(cur.peek(), 'with') && isPunct(cur.peek(1), '(')) {
+    cur.next();
+    options = parseViewOptions(readParenTokens(cur), st);
+  }
   if (!isWord(cur.peek(), 'as')) throw new Error('CREATE VIEW without AS');
   cur.next();
   const selectStart = cur.pos();
@@ -1194,7 +1466,7 @@ function createView(schema, st, cur, file, dialect, opts) {
       else if (isPunct(t, ')')) depth--;
       else if (depth === 0 && t.type === 'word' && t.value.toLowerCase() === 'with') {
         const nx = cur.tokens[k + 1];
-        if (nx && nx.type === 'word' && ['no', 'cascaded', 'local'].includes(nx.value.toLowerCase())) {
+        if (nx && nx.type === 'word' && ['no', 'cascaded', 'local', 'check'].includes(nx.value.toLowerCase())) {
           selectEnd = k;
           break;
         }
@@ -1205,23 +1477,59 @@ function createView(schema, st, cur, file, dialect, opts) {
   const definition = rawText(cur, selectStart, selectEnd);
   const dependsOn = findTableRefs(schema, selectTokens, ident.schema ?? defaultSchema(dialect), dialect);
   const kind = opts.materialized ? 'materialized_view' : 'view';
-  const columns = colNames ? colNames.map((n) => newColumn(n)) : [];
+  const columns = colNames ? colNames.map((n) => newColumn(n)) : readViewColumns(selectTokens);
 
   if (existing) {
     existing.kind = kind;
     existing.definition = definition;
     existing.dependsOn = dependsOn;
+    existing.options = options;
     existing.file = file ?? null;
     existing.line = st.line;
-    if (colNames) existing.columns = columns;
+    if (colNames || columns.length) existing.columns = columns;
     return;
   }
   const table = newTable(schema, ident, file, st.line, dialect);
   table.kind = kind;
   table.definition = definition;
   table.dependsOn = dependsOn;
+  table.options = options;
   table.columns = columns;
   schema.tables.push(table);
+}
+
+function alterView(schema, st, cur, file, dialect) {
+  cur.next(); // view
+  const ifExists = readIfExists(cur);
+  const ident = readIdent(cur);
+  if (!ident) throw new Error('ALTER VIEW without a name');
+  const table = findTable(schema, ident.schema ? tableId(ident.schema, ident.name) : ident.name);
+  if (!table || (table.kind !== 'view' && table.kind !== 'materialized_view')) {
+    if (!ifExists) warn(schema, file, st.line, `ALTER VIEW on unknown view "${ident.name}"`);
+    while (!cur.eof()) cur.next();
+    return;
+  }
+  while (!cur.eof()) {
+    const w = wordOf(cur.peek());
+    if (w === 'set') {
+      cur.next();
+      if (isPunct(cur.peek(), '(')) {
+        const opts = parseViewOptions(readParenTokens(cur), st);
+        if (opts) table.options = { ...(table.options || {}), ...opts };
+      }
+      continue;
+    }
+    if (w === 'rename') {
+      cur.next();
+      if (isWord(cur.peek(), 'to')) {
+        cur.next();
+        const n = readIdent(cur);
+        if (n) renameTable(schema, table, n, st, file);
+      }
+      continue;
+    }
+    cur.next(); // OWNER TO, SET SCHEMA, ...: not modeled
+  }
 }
 
 function dropView(schema, st, cur, file, dialect) {
@@ -1256,7 +1564,7 @@ function dropView(schema, st, cur, file, dialect) {
 const ACTION_WORDS = new Set([
   'add', 'drop', 'alter', 'rename', 'modify', 'change', 'enable', 'disable',
   'force', 'no', 'set', 'owner', 'validate', 'replica', 'cluster', 'convert',
-  'discard', 'import', 'order', 'engine', 'algorithm', 'lock',
+  'discard', 'import', 'order', 'engine', 'algorithm', 'lock', 'attach', 'detach',
 ]);
 
 function collectAction(cur) {
@@ -1372,9 +1680,72 @@ function applyAction(schema, st, table, tokens, file, dialect) {
     }
     return; // SET (...) reloptions etc: ignored
   }
+  if (w === 'attach' || w === 'detach') {
+    cur.next();
+    if (isWord(cur.peek(), 'partition')) cur.next();
+    const childIdent = readIdent(cur);
+    if (w === 'attach') {
+      // The parent stands for the partition: count it, and the child stops
+      // being a table of its own.
+      table.partitions = (table.partitions || 0) + 1;
+      if (childIdent) {
+        const refId = childIdent.schema ? tableId(childIdent.schema, childIdent.name) : childIdent.name;
+        const child = findTable(schema, refId);
+        if (child && child !== table && !child.external) {
+          schema.tables = schema.tables.filter((x) => x !== child);
+        }
+      }
+    } else {
+      table.partitions = Math.max(0, (table.partitions || 0) - 1);
+    }
+    return;
+  }
   // owner to, validate constraint, replica identity, cluster, convert to,
   // engine=, algorithm=, lock=: valid actions we do not model
   return;
+}
+
+// Splits off a trailing MySQL FIRST / AFTER col from a column definition.
+// k > 0: a column may itself be named first or after.
+function splitFirstAfter(rest) {
+  let cut = rest.length;
+  let depth = 0;
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k];
+    if (isPunct(t, '(') || isPunct(t, '[')) depth++;
+    else if (isPunct(t, ')') || isPunct(t, ']')) depth--;
+    else if (
+      depth === 0 && k > 0 && t.type === 'word' &&
+      (t.value.toLowerCase() === 'first' || t.value.toLowerCase() === 'after')
+    ) {
+      cut = k;
+      break;
+    }
+  }
+  return { head: rest.slice(0, cut), tail: rest.slice(cut) };
+}
+
+// Moves col to the front (FIRST) or after another column (AFTER col).
+function positionColumn(table, col, tail) {
+  const cur = new Cur(tail, '');
+  if (isWord(cur.peek(), 'first')) {
+    const at = table.columns.indexOf(col);
+    if (at > 0) {
+      table.columns.splice(at, 1);
+      table.columns.unshift(col);
+    }
+    return;
+  }
+  if (isWord(cur.peek(), 'after')) {
+    cur.next();
+    const a = readNamePart(cur);
+    if (!a) return;
+    const at = table.columns.indexOf(col);
+    if (at < 0) return;
+    table.columns.splice(at, 1);
+    const target = table.columns.findIndex((c) => sameName(c.name, a.name));
+    table.columns.splice(target < 0 ? table.columns.length : target + 1, 0, col);
+  }
 }
 
 function actionAdd(schema, st, table, cur, file, dialect) {
@@ -1394,15 +1765,41 @@ function actionAdd(schema, st, table, cur, file, dialect) {
   }
   const ifNotExists = readIfNotExists(cur);
   if (w === 'partition' || w === 'period') return; // not modeled
-  const col = parseColumnDef(schema, st, table, cur, file, dialect);
-  if (!col) return;
-  if (findColumn(table, col.name)) {
-    if (!ifNotExists) warn(schema, file, st.line, `column "${col.name}" already exists on table "${table.name}"`);
+
+  // MySQL ADD COLUMN (a int, b int): several columns at once
+  if (isPunct(cur.peek(), '(')) {
+    const inside = readParenTokens(cur);
+    for (const item of splitTopLevel(inside, ',')) {
+      const c = new Cur(item, st.text);
+      const nameTok = c.peek();
+      if (!isNameToken(nameTok)) continue;
+      if (findColumn(table, nameTok.value)) {
+        if (!ifNotExists) warn(schema, file, st.line, `column "${nameTok.value}" already exists on table "${table.name}"`);
+        continue;
+      }
+      const col = parseColumnDef(schema, st, table, c, file, dialect);
+      if (!col) continue;
+      table.columns.push(col);
+      if (col.primaryKey && !table.primaryKey.some((x) => sameName(x, col.name))) table.primaryKey.push(col.name);
+    }
+    matchColumnEnums(schema, table);
     return;
   }
+
+  const { head, tail } = splitFirstAfter(cur.tokens.slice(cur.pos()));
+  const nameTok = head[0];
+  // On a column that already exists IF NOT EXISTS changes nothing. Check
+  // before parsing so inline constraints are not applied a second time.
+  if (isNameToken(nameTok) && findColumn(table, nameTok.value)) {
+    if (!ifNotExists) warn(schema, file, st.line, `column "${nameTok.value}" already exists on table "${table.name}"`);
+    return;
+  }
+  const col = parseColumnDef(schema, st, table, new Cur(head, st.text), file, dialect);
+  if (!col) return;
   table.columns.push(col);
   if (col.primaryKey && !table.primaryKey.some((c) => sameName(c, col.name))) table.primaryKey.push(col.name);
   matchColumnEnums(schema, table);
+  positionColumn(table, col, tail);
 }
 
 function dropColumn(schema, table, colName, dialect) {
@@ -1423,20 +1820,20 @@ function dropColumn(schema, table, colName, dialect) {
 function actionDrop(schema, st, table, cur, file, dialect) {
   cur.next(); // drop
   let ifExists = false;
-  if (isWord(cur.peek(), 'if')) {
-    ifExists = readIfExists(cur);
-  }
-  const w = wordOf(cur.peek());
-  if (w === 'column') {
+  // DROP COLUMN [IF EXISTS] name: IF EXISTS comes after COLUMN
+  if (isWord(cur.peek(), 'column')) {
     cur.next();
+    ifExists = readIfExists(cur);
     dropColumnByName(schema, st, table, cur, file, dialect, ifExists);
     return;
   }
+  if (isWord(cur.peek(), 'if')) ifExists = readIfExists(cur);
+  const w = wordOf(cur.peek());
   if (w === 'constraint') {
     cur.next();
     readIfExists(cur);
     const n = readNamePart(cur);
-    if (n) dropConstraintByName(schema, table, n.name);
+    if (n) dropConstraintByName(schema, table, n.name, dialect);
     return;
   }
   if (w === 'primary') {
@@ -1483,10 +1880,18 @@ function dropColumnByName(schema, st, table, cur, file, dialect, ifExists) {
   dropColumn(schema, table, col.name, dialect);
 }
 
-function dropConstraintByName(schema, table, name) {
-  table.foreignKeys = table.foreignKeys.filter((fk) => fk.name !== name);
-  table.uniques = table.uniques.filter((u) => u.name !== name);
-  table.checks = table.checks.filter((c) => c.name !== name);
+function dropConstraintByName(schema, table, name, dialect) {
+  // Named constraints match by name; unnamed ones by their Postgres default
+  // name (table_column_fkey, table_column_key, table_column_check, ...).
+  table.foreignKeys = table.foreignKeys.filter(
+    (fk) => !sameName(effectiveConstraintName(table, 'fk', fk, dialect), name)
+  );
+  table.uniques = table.uniques.filter(
+    (u) => !sameName(effectiveConstraintName(table, 'unique', u, dialect), name)
+  );
+  table.checks = table.checks.filter(
+    (c) => !sameName(effectiveConstraintName(table, 'check', c, dialect), name)
+  );
   // Postgres names the primary key constraint <table>_pkey by default
   if (table.primaryKey.length && sameName(name, `${table.name}_pkey`)) {
     table.primaryKey = [];
@@ -1669,9 +2074,20 @@ function actionRename(schema, st, table, cur, file, dialect) {
       cur.next();
       const b = readNamePart(cur);
       if (a && b) {
-        for (const fk of table.foreignKeys) if (fk.name === a.name) fk.name = b.name;
-        for (const u of table.uniques) if (u.name === a.name) u.name = b.name;
-        for (const c of table.checks) if (c.name === a.name) c.name = b.name;
+        if (constraintNameTaken(table, b.name, dialect)) {
+          warn(schema, file, st.line, `cannot rename constraint "${a.name}" to "${b.name}": a constraint with that name exists`);
+          return;
+        }
+        // Unnamed constraints are found by their Postgres default name
+        for (const fk of table.foreignKeys) {
+          if (sameName(effectiveConstraintName(table, 'fk', fk, dialect), a.name)) fk.name = b.name;
+        }
+        for (const u of table.uniques) {
+          if (sameName(effectiveConstraintName(table, 'unique', u, dialect), a.name)) u.name = b.name;
+        }
+        for (const c of table.checks) {
+          if (sameName(effectiveConstraintName(table, 'check', c, dialect), a.name)) c.name = b.name;
+        }
       }
     }
     return;
@@ -1683,6 +2099,14 @@ function actionRename(schema, st, table, cur, file, dialect) {
       cur.next();
       const b = readNamePart(cur);
       if (a && b) {
+        const taken =
+          table.indexes.some((i) => i.name != null && sameName(i.name, b.name) && !sameName(i.name, a.name)) ||
+          (dialect === 'mysql' &&
+            table.uniques.some((u) => u.name != null && sameName(u.name, b.name) && !sameName(u.name, a.name)));
+        if (taken) {
+          warn(schema, file, st.line, `cannot rename index "${a.name}" to "${b.name}": an index with that name exists`);
+          return;
+        }
         for (const i of table.indexes) if (i.name === a.name) i.name = b.name;
         if (dialect === 'mysql') for (const u of table.uniques) if (u.name === a.name) u.name = b.name;
       }
@@ -1708,22 +2132,24 @@ function actionModify(schema, st, table, cur, file, dialect, isChange) {
     if (!a) throw new Error('CHANGE without a column name');
     oldName = a.name;
   }
-  // split off a trailing FIRST / AFTER x
-  const rest = cur.tokens.slice(cur.pos());
-  let cut = rest.length;
-  {
-    let depth = 0;
-    for (let k = 0; k < rest.length; k++) {
-      const t = rest[k];
-      if (isPunct(t, '(')) depth++;
-      else if (isPunct(t, ')')) depth--;
-      else if (depth === 0 && t.type === 'word' && (t.value.toLowerCase() === 'first' || t.value.toLowerCase() === 'after')) {
-        cut = k;
-        break;
-      }
+  const { head, tail } = splitFirstAfter(cur.tokens.slice(cur.pos()));
+  const nameTok = head[0];
+  const newName = isNameToken(nameTok) ? nameTok.value : null;
+  // Check before parsing so a failed MODIFY applies no inline constraints.
+  if (isChange) {
+    if (oldName && !findColumn(table, oldName)) {
+      warn(schema, file, st.line, `column "${oldName}" not found on table "${table.name}"`);
+      return;
     }
+    if (newName && oldName && !sameName(newName, oldName) && findColumn(table, newName)) {
+      warn(schema, file, st.line, `cannot rename "${oldName}" to "${newName}": a column with that name exists`);
+      return;
+    }
+  } else if (newName && !findColumn(table, newName)) {
+    warn(schema, file, st.line, `column "${newName}" not found on table "${table.name}"`);
+    return;
   }
-  const col = parseColumnDef(schema, st, table, new Cur(rest.slice(0, cut), st.text), file, dialect);
+  const col = parseColumnDef(schema, st, table, new Cur(head, st.text), file, dialect);
   if (!col) return;
 
   if (isChange && oldName && !sameName(oldName, col.name)) {
@@ -1742,22 +2168,7 @@ function actionModify(schema, st, table, cur, file, dialect, isChange) {
     table.primaryKey = table.primaryKey.filter((c) => !sameName(c, col.name));
   }
   matchColumnEnums(schema, table);
-
-  // FIRST / AFTER repositioning
-  const tail = new Cur(rest.slice(cut), st.text);
-  if (isWord(tail.peek(), 'first')) {
-    tail.next();
-    table.columns.splice(idx, 1);
-    table.columns.unshift(col);
-  } else if (isWord(tail.peek(), 'after')) {
-    tail.next();
-    const a = readNamePart(tail);
-    if (a) {
-      table.columns.splice(idx, 1);
-      const at = table.columns.findIndex((c) => sameName(c.name, a.name));
-      table.columns.splice(at < 0 ? table.columns.length : at + 1, 0, col);
-    }
-  }
+  positionColumn(table, col, tail);
 }
 
 // ---------------------------------------------------------------------------
@@ -2138,11 +2549,6 @@ function createTrigger(schema, st, cur, file, dialect, opts) {
   cur.next();
   const tableIdent = readIdent(cur);
   if (!tableIdent) throw new Error('CREATE TRIGGER without a table');
-  const table = findTable(schema, tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name);
-  if (!table) {
-    warn(schema, file, st.line, `trigger "${triggerName}" on unknown table "${tableIdent.name}"`);
-    return;
-  }
   let funcName = null;
   while (!cur.eof()) {
     if (isWord(cur.peek(), 'execute')) {
@@ -2154,6 +2560,11 @@ function createTrigger(schema, st, cur, file, dialect, opts) {
     }
     cur.next();
   }
+  // A trigger on a table not defined here (auth.users, storage.objects): the
+  // table becomes external and carries the trigger. No warning.
+  const refId = tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name;
+  const table = ensureExternal(schema, refId, { file: file ?? null, line: st.line });
+  if (!table) return;
   const trigger = { name: triggerName, timing, events, function: funcName };
   const existing = table.triggers.find((t) => t.name === triggerName);
   if (existing) Object.assign(existing, trigger);
@@ -2219,11 +2630,11 @@ function createPolicy(schema, st, cur, file, dialect) {
   cur.next();
   const tableIdent = readIdent(cur);
   if (!tableIdent) throw new Error('CREATE POLICY without a table');
-  const table = findTable(schema, tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name);
-  if (!table) {
-    warn(schema, file, st.line, `policy "${nameIdent.name}" on unknown table "${tableIdent.name}"`);
-    return;
-  }
+  // Policies on tables not defined here (storage.objects): the table becomes
+  // external and carries the policy. No warning.
+  const refId = tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name;
+  const table = ensureExternal(schema, refId, { file: file ?? null, line: st.line });
+  if (!table) return;
   const policy = {
     name: nameIdent.name,
     command: 'all',
@@ -2288,17 +2699,31 @@ function alterPolicy(schema, st, cur, file, dialect) {
   if (!isWord(cur.peek(), 'on')) throw new Error('ALTER POLICY without ON');
   cur.next();
   const tableIdent = readIdent(cur);
-  const table = tableIdent
-    ? findTable(schema, tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name)
+  const refId = tableIdent
+    ? tableIdent.schema
+      ? tableId(tableIdent.schema, tableIdent.name)
+      : tableIdent.name
     : null;
+  const table = refId ? ensureExternal(schema, refId, { file: file ?? null, line: st.line }) : null;
   if (!table) {
-    warn(schema, file, st.line, 'ALTER POLICY on unknown table');
+    while (!cur.eof()) cur.next();
     return;
   }
-  const policy = table.policies.find((p) => p.name === nameIdent.name);
+  // The policy may live only in the real database (external table): add it
+  // when missing so the alteration is still recorded. No warning.
+  let policy = table.policies.find((p) => p.name === nameIdent.name);
   if (!policy) {
-    warn(schema, file, st.line, `policy "${nameIdent.name}" not found on table "${table.name}"`);
-    return;
+    policy = {
+      name: nameIdent.name,
+      command: 'all',
+      permissive: true,
+      roles: ['public'],
+      using: null,
+      check: null,
+      file: file ?? null,
+      line: st.line,
+    };
+    table.policies.push(policy);
   }
   while (!cur.eof()) {
     const w = wordOf(cur.peek());
@@ -2422,7 +2847,79 @@ function commentOn(schema, st, cur, file, dialect) {
 // ---------------------------------------------------------------------------
 
 const DDL_FIRST = new Set(['create', 'alter', 'drop', 'comment', 'rename']);
-const SILENT_IN_DO = new Set(['insert', 'select', 'update', 'delete', 'set', 'grant', 'revoke', 'truncate']);
+
+// PL/pgSQL words that can wrap a statement inside a DO body. A chunk between
+// semicolons may carry control flow before its statement: IF ... THEN,
+// EXCEPTION WHEN ... THEN, BEGIN, loops. The statement starts after the last
+// such word. Words inside a DDL statement never reach this scan: it stops at
+// the first DDL keyword.
+const DO_CONTROL_WORDS = new Set([
+  'begin', 'end', 'if', 'then', 'else', 'elsif', 'case', 'when', 'loop', 'while',
+  'for', 'declare', 'exception', 'return', 'null', 'raise', 'perform', 'get',
+  'open', 'fetch', 'close', 'exit', 'continue', 'commit', 'rollback', 'set',
+  'insert', 'select', 'update', 'delete', 'grant', 'revoke', 'truncate', 'call',
+  'using', 'into', 'values', 'not', 'exists', 'and', 'or', 'in', 'is', 'like',
+  'between', 'others', 'duplicate_object', 'unique_violation', 'foreign_key_violation',
+  'check_violation', 'not_null_violation', 'query', 'atomic', 'strict',
+]);
+
+// Finds the statement inside one chunk of a DO body. Returns
+// { kind: 'ddl', start } / { kind: 'execute', at } / { kind: 'ignore' }.
+function classifyDoChunk(tokens) {
+  let depth = 0;
+  let start = 0;
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (isPunct(t, '(') || isPunct(t, '[')) {
+      depth++;
+      continue;
+    }
+    if (isPunct(t, ')') || isPunct(t, ']')) {
+      depth--;
+      continue;
+    }
+    if (depth > 0) continue;
+    if (t.type !== 'word') continue;
+    const w = t.value.toLowerCase();
+    if (DDL_FIRST.has(w)) return { kind: 'ddl', start };
+    if (w === 'execute') return { kind: 'execute', at: k };
+    if (DO_CONTROL_WORDS.has(w)) start = k + 1;
+  }
+  return { kind: 'ignore' };
+}
+
+// Applies the DDL inside a DO body. Control flow, assignments, RAISE and
+// other non-DDL statements are silent; only EXECUTE with a built string
+// warns, because what it runs cannot be read.
+function applyDoBody(schema, body, file, dialect) {
+  for (const s of splitStatements(body, dialect)) {
+    const decision = classifyDoChunk(s.tokens);
+    if (decision.kind === 'ddl') {
+      const toks = s.tokens.slice(decision.start);
+      if (!toks.length) continue;
+      const sub = { text: s.text, tokens: toks, line: toks[0].line };
+      try {
+        applyStatement(schema, sub, file, dialect);
+      } catch (e) {
+        warn(schema, file, sub.line, `could not read statement: ${e.message}`);
+      }
+      continue;
+    }
+    if (decision.kind === 'execute') {
+      const rest = s.tokens.slice(decision.at + 1);
+      const literal =
+        rest.length === 1 && rest[0].type === 'string'
+          ? rest[0]
+          : rest.length > 1 && rest[0].type === 'string' && isWord(rest[1], 'using')
+            ? rest[0]
+            : null;
+      if (literal) applyDoBody(schema, literal.value, file, dialect);
+      else {
+        warn(schema, file, s.tokens[decision.at].line, 'DO block builds SQL with EXECUTE; the statement could not be read');
+      }
+    }
+  }
+}
 
 function doBlock(schema, st, cur, file, dialect) {
   cur.next(); // do
@@ -2436,34 +2933,7 @@ function doBlock(schema, st, cur, file, dialect) {
     cur.next();
   }
   if (body === null) return;
-  const inner = splitStatements(body, dialect);
-  const classified = inner.map((s) => {
-    const toks = s.tokens;
-    let k = 0;
-    let end = toks.length;
-    if (k < end && isWord(toks[k], 'begin')) k++;
-    if (end > k && isWord(toks[end - 1], 'end')) end--;
-    if (k >= end) return { kind: 'ignore', tokens: [] };
-    const w = wordOf(toks[k]);
-    const tokens = toks.slice(k, end);
-    if (!w) return { kind: 'ignore', tokens };
-    if (DDL_FIRST.has(w)) return { kind: 'ddl', tokens };
-    if (SILENT_IN_DO.has(w)) return { kind: 'ignore', tokens };
-    return { kind: 'unknown', tokens };
-  });
-  if (classified.some((c) => c.kind === 'unknown')) {
-    warn(schema, file, st.line, 'DO block contains statements that could not be read; skipped');
-    return;
-  }
-  for (let idx = 0; idx < inner.length; idx++) {
-    if (classified[idx].kind !== 'ddl') continue;
-    const sub = { text: inner[idx].text, tokens: classified[idx].tokens, line: inner[idx].line };
-    try {
-      applyStatement(schema, sub, file, dialect);
-    } catch (e) {
-      warn(schema, file, sub.line, `could not read statement: ${e.message}`);
-    }
-  }
+  applyDoBody(schema, body, file, dialect);
 }
 
 // ---------------------------------------------------------------------------
@@ -2484,7 +2954,7 @@ const SILENT_CREATE = new Set([
   'schema', 'extension', 'sequence', 'role', 'user', 'database', 'tablespace',
   'publication', 'subscription', 'aggregate', 'cast', 'collation', 'domain',
   'operator', 'class', 'event', 'foreign', 'server', 'transform', 'statistics',
-  'access', 'default', 'routine', 'language', 'text', 'full', 'conversion',
+  'access', 'default', 'routine', 'language', 'text', 'full', 'conversion', 'rule',
 ]);
 
 const SILENT_ALTER = new Set([
@@ -2505,6 +2975,7 @@ const SILENT_DROP = new Set([
 function dispatchCreate(schema, st, cur, file, dialect) {
   cur.next(); // create
   let orReplace = false;
+  let temp = false;
   while (!cur.eof()) {
     const w = wordOf(cur.peek());
     if (w === 'or') {
@@ -2515,7 +2986,12 @@ function dispatchCreate(schema, st, cur, file, dialect) {
       }
       continue;
     }
-    if (w === 'temp' || w === 'temporary' || w === 'unlogged') {
+    if (w === 'temp' || w === 'temporary') {
+      temp = true;
+      cur.next();
+      continue;
+    }
+    if (w === 'unlogged') {
       cur.next();
       continue;
     }
@@ -2529,7 +3005,13 @@ function dispatchCreate(schema, st, cur, file, dialect) {
     break;
   }
   const w = wordOf(cur.peek());
-  if (w === 'table') return createTable(schema, st, cur, file, dialect, { orReplace });
+  if (w === 'table') return createTable(schema, st, cur, file, dialect, { orReplace, temp });
+  if (w === 'recursive') {
+    cur.next();
+    if (isWord(cur.peek(), 'view')) return createView(schema, st, cur, file, dialect, { orReplace, materialized: false });
+    warn(schema, file, st.line, "don't know how to read CREATE RECURSIVE ...");
+    return;
+  }
   if (w === 'virtual') {
     cur.next();
     if (isWord(cur.peek(), 'table')) return createVirtualTable(schema, st, cur, file, dialect);
@@ -2573,6 +3055,13 @@ function dispatchAlter(schema, st, cur, file, dialect) {
   if (w === 'table') return alterTable(schema, st, cur, file, dialect);
   if (w === 'type') return alterType(schema, st, cur, file, dialect);
   if (w === 'policy') return alterPolicy(schema, st, cur, file, dialect);
+  if (w === 'view') return alterView(schema, st, cur, file, dialect);
+  if (w === 'materialized') {
+    cur.next();
+    if (isWord(cur.peek(), 'view')) return alterView(schema, st, cur, file, dialect);
+    while (!cur.eof()) cur.next();
+    return;
+  }
   if (w && SILENT_ALTER.has(w)) {
     while (!cur.eof()) cur.next();
     return;
