@@ -1,0 +1,543 @@
+// Project file discovery and schema source resolution.
+// Zero dependencies, Node 18+, never throws on bad input.
+
+import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
+import { join, relative, sep, dirname, basename } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { emptySchema, finalize, mergeSchemas } from './model.mjs';
+import { applySql, detectDialect } from './sql-schema.mjs';
+import { parsePrisma } from './prisma.mjs';
+import { parseDrizzle } from './drizzle.mjs';
+
+// ---------------------------------------------------------------------------
+// listFiles: walk the project, skip node_modules, dist, .git, etc.
+// ---------------------------------------------------------------------------
+
+const SKIP_DIRS = new Set([
+  'node_modules', 'dist', 'build', '.git', 'vendor', 'dbplan',
+  '.next', '.nuxt', '.svelte-kit', '.cache', 'coverage', '.turbo',
+  '__pycache__', '.venv', 'venv', '.tox', '.mypy_cache',
+]);
+
+const SKIP_EXT = new Set([
+  '.lock', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.svg',
+  '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.webm', '.mp3', '.wav',
+  '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar',
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.wasm', '.pyc', '.pyo', '.class', '.o', '.so', '.dylib', '.dll',
+  '.exe', '.bin', '.dat', '.map',
+]);
+
+export function listFiles(root) {
+  // Try git ls-files first
+  try {
+    const out = execFileSync('git', ['ls-files'], {
+      cwd: root,
+      encoding: 'utf-8',
+      timeout: 10000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const files = out.split('\n').filter(Boolean).map(f => f.replace(/\\/g, '/'));
+    if (files.length > 0) return files;
+  } catch {
+    // Fall through to walk
+  }
+
+  // Walk the directory
+  const files = [];
+  walkDir(root, root, files);
+  return files;
+}
+
+function walkDir(root, dir, files) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    const rel = relative(root, full).split(sep).join('/');
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      if (entry.name.startsWith('.') && entry.name !== '.') continue;
+      walkDir(root, full, files);
+    } else if (entry.isFile()) {
+      const ext = entry.name.includes('.') ? '.' + entry.name.split('.').pop().toLowerCase() : '';
+      if (SKIP_EXT.has(ext)) continue;
+      files.push(rel);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// upPart: extract the "up" portion of dbmate/goose migration files
+// ---------------------------------------------------------------------------
+
+export function upPart(text) {
+  // dbmate: -- migrate:up ... -- migrate:down
+  const dbmateMatch = text.match(/--\s*migrate:up\b([\s\S]*?)(?:--\s*migrate:down\b|$)/i);
+  if (dbmateMatch) return dbmateMatch[1];
+
+  // goose: -- +goose Up ... -- +goose Down
+  const gooseMatch = text.match(/--\s*\+goose\s+Up\b([\s\S]*?)(?:--\s*\+goose\s+Down\b|$)/i);
+  if (gooseMatch) return gooseMatch[1];
+
+  // No markers found, return the whole text
+  return text;
+}
+
+// ---------------------------------------------------------------------------
+// findSources: classify files into SQL, Prisma, Drizzle sources
+// ---------------------------------------------------------------------------
+
+export function findSources(root, files) {
+  const notes = [];
+  const sql = [];
+  const prisma = [];
+  const drizzle = [];
+
+  const fileSet = new Set(files);
+
+  // --- Prisma ---
+  const prismaFiles = files.filter(f =>
+    f === 'prisma/schema.prisma' ||
+    /^prisma\/schema\/[^/]+\.prisma$/.test(f) ||
+    /\.prisma$/.test(f) && !f.includes('node_modules')
+  );
+  for (const f of prismaFiles) {
+    prisma.push({ file: f, kind: 'prisma' });
+  }
+
+  // Prisma migrations
+  const prismaMigrations = files.filter(f =>
+    /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(f)
+  );
+  // Sort by directory name (timestamp order)
+  prismaMigrations.sort((a, b) => {
+    const dirA = a.split('/')[2];
+    const dirB = b.split('/')[2];
+    return dirA.localeCompare(dirB);
+  });
+
+  // --- Drizzle ---
+  const drizzleSchemaFiles = files.filter(f =>
+    /\.(ts|js)$/.test(f) &&
+    (f.includes('drizzle') || f.includes('schema')) &&
+    !f.includes('node_modules') &&
+    !f.includes('.test.') &&
+    !f.includes('.spec.') &&
+    (f.text === undefined) // we'll read these later
+  );
+  // Also look for drizzle.config
+  const drizzleConfig = files.filter(f =>
+    /drizzle\.config\.(ts|js)$/.test(f)
+  );
+
+  // Drizzle SQL migrations: drizzle/*.sql with meta/_journal.json
+  const drizzleSqlDir = files.filter(f => /^drizzle\/[^/]+\.sql$/.test(f));
+  const drizzleJournal = files.find(f => f === 'drizzle/meta/_journal.json');
+
+  // --- SQL sources ---
+  const sqlFiles = [];
+
+  // Supabase migrations
+  const supabaseMigrations = files.filter(f => /^supabase\/migrations\/[^/]+\.sql$/.test(f));
+  supabaseMigrations.sort(numericCompare);
+
+  // Supabase schemas (only if no migrations)
+  const supabaseSchemas = files.filter(f => /^supabase\/schemas\/[^/]+\.sql$/.test(f));
+  supabaseSchemas.sort();
+
+  if (supabaseMigrations.length > 0) {
+    sqlFiles.push(...supabaseMigrations);
+  } else if (supabaseSchemas.length > 0) {
+    sqlFiles.push(...supabaseSchemas);
+    notes.push('Using supabase/schemas/ (no migrations folder found)');
+  }
+
+  // Prisma migrations
+  if (prismaMigrations.length > 0) {
+    sqlFiles.push(...prismaMigrations);
+  }
+
+  // Drizzle SQL migrations
+  if (drizzleSqlDir.length > 0) {
+    if (drizzleJournal) {
+      // Order by journal
+      try {
+        const journalText = readFileSync(join(root, drizzleJournal), 'utf-8');
+        const journal = JSON.parse(journalText);
+        if (journal.entries && Array.isArray(journal.entries)) {
+          const ordered = [];
+          for (const entry of journal.entries) {
+            const tag = entry.tag || '';
+            const match = drizzleSqlDir.find(f => f === `drizzle/${tag}.sql`);
+            if (match) ordered.push(match);
+          }
+          // Add any not in journal
+          for (const f of drizzleSqlDir) {
+            if (!ordered.includes(f)) ordered.push(f);
+          }
+          sqlFiles.push(...ordered);
+        } else {
+          sqlFiles.push(...drizzleSqlDir.sort(numericCompare));
+        }
+      } catch {
+        sqlFiles.push(...drizzleSqlDir.sort(numericCompare));
+      }
+    } else {
+      sqlFiles.push(...drizzleSqlDir.sort(numericCompare));
+    }
+  }
+
+  // D1 migrations
+  // D1 migrations (exclude golang-migrate .down.sql, .up.sql, and Flyway files)
+  const d1Migrations = files.filter(f =>
+    /^migrations\/[^/]+\.sql$/.test(f) &&
+    !f.includes('prisma') &&
+    !f.includes('supabase') &&
+    !/\.down\.sql$/.test(f) &&
+    !/\.up\.sql$/.test(f) &&
+    !/^[VR]\d*__/i.test(basename(f))
+  );
+  d1Migrations.sort(numericCompare);
+
+  // db/migrate
+  const dbMigrate = files.filter(f =>
+    /^db\/migrate\/[^/]+\.sql$/.test(f) &&
+    !/\.down\.sql$/.test(f) &&
+    !/^[VR]\d*__/i.test(basename(f))
+  );
+  dbMigrate.sort(numericCompare);
+
+  // Generic migrations/ (not supabase, not prisma, not D1, not golang-migrate, not Flyway)
+  const genericMigrations = files.filter(f =>
+    /^migrations\/[^/]+\.sql$/.test(f) &&
+    !d1Migrations.includes(f) &&
+    !/\.down\.sql$/.test(f) &&
+    !/\.up\.sql$/.test(f) &&
+    !/^[VR]\d*__/i.test(basename(f))
+  );
+  genericMigrations.sort(numericCompare);
+
+  // golang-migrate: *.up.sql only
+  const golangUp = files.filter(f => /\.up\.sql$/.test(f) && !f.includes('node_modules'));
+  golangUp.sort(numericCompare);
+  const golangDown = files.filter(f => /\.down\.sql$/.test(f));
+  if (golangUp.length > 0 && golangDown.length > 0) {
+    notes.push('Ignoring *.down.sql files (golang-migrate down migrations)');
+  }
+
+  // dbmate / goose: files with migrate:up or +goose Up markers
+  const dbmateGoose = files.filter(f => {
+    if (!/\.sql$/.test(f)) return false;
+    if (sqlFiles.includes(f) || golangUp.includes(f)) return false;
+    try {
+      const text = readFileSync(join(root, f), 'utf-8');
+      return /--\s*migrate:up\b/i.test(text) || /--\s*\+goose\s+Up\b/i.test(text);
+    } catch {
+      return false;
+    }
+  });
+  dbmateGoose.sort(numericCompare);
+
+  // Flyway: V1__x.sql (numeric version order), then R__ (repeatable)
+  const flywayVersioned = files.filter(f => /\/V\d+(__|_).*\.sql$/i.test(f) || /^V\d+(__|_).*\.sql$/i.test(f));
+  const flywayRepeatable = files.filter(f => /\/R(__|_).*\.sql$/i.test(f) || /^R(__|_).*\.sql$/i.test(f));
+  flywayVersioned.sort((a, b) => {
+    const va = parseFlywayVersion(a);
+    const vb = parseFlywayVersion(b);
+    return va - vb;
+  });
+  flywayRepeatable.sort();
+
+  // Full dumps: db/schema.sql, schema.sql, structure.sql, dump.sql, init.sql
+  const dumps = files.filter(f =>
+    /(^|\/)(schema|structure|dump|init)\.sql$/.test(f) &&
+    !sqlFiles.includes(f) &&
+    !golangUp.includes(f) &&
+    !dbmateGoose.includes(f) &&
+    !flywayVersioned.includes(f) &&
+    !flywayRepeatable.includes(f)
+  );
+
+  // Assemble SQL files in priority order
+  const allSql = [
+    ...sqlFiles,
+    ...d1Migrations,
+    ...dbMigrate,
+    ...genericMigrations,
+    ...golangUp,
+    ...dbmateGoose,
+    ...flywayVersioned,
+    ...flywayRepeatable,
+  ];
+
+  // Deduplicate
+  const seen = new Set();
+  const uniqueSql = [];
+  for (const f of allSql) {
+    if (!seen.has(f)) {
+      seen.add(f);
+      uniqueSql.push(f);
+    }
+  }
+
+  // Check: dump beside migrations -> migrations win
+  const hasMigrations = uniqueSql.length > 0;
+  const relevantDumps = dumps.filter(d => {
+    const dir = dirname(d);
+    // Check if there's a migrations folder nearby
+    return hasMigrations;
+  });
+
+  if (hasMigrations && dumps.length > 0) {
+    for (const d of dumps) {
+      notes.push(`Ignoring ${d} (migrations take priority over full dumps)`);
+    }
+  } else if (!hasMigrations && dumps.length > 0) {
+    dumps.sort();
+    uniqueSql.push(...dumps);
+  }
+
+  // Skip seeds, tests, fixtures
+  const filteredSql = uniqueSql.filter(f => {
+    const lower = f.toLowerCase();
+    if (/(^|\/)seeds?\//.test(lower)) return false;
+    if (/(^|\/)seed\.sql$/.test(lower)) return false;
+    if (/(^|\/)(tests?|fixtures?|__tests__|spec)\//.test(lower)) {
+      // Unless the root itself is a tests/fixtures folder
+      return false;
+    }
+    if (/\.(test|spec)\.sql$/.test(lower)) return false;
+    return true;
+  });
+
+  for (const f of filteredSql) {
+    sql.push({ file: f, kind: 'sql' });
+  }
+
+  // --- Drizzle schema files (TS/JS) ---
+  // Look for files that import from drizzle-orm
+  for (const f of files) {
+    if (!/\.(ts|js|mts|cts)$/.test(f)) continue;
+    if (f.includes('node_modules') || f.includes('.test.') || f.includes('.spec.')) continue;
+    if (f.endsWith('drizzle.config.ts') || f.endsWith('drizzle.config.js')) {
+      drizzle.push({ file: f, kind: 'drizzle' });
+      continue;
+    }
+    try {
+      const text = readFileSync(join(root, f), 'utf-8');
+      if (text.includes('drizzle-orm/') && (
+        text.includes('pgTable') || text.includes('mysqlTable') || text.includes('sqliteTable') ||
+        text.includes('pgSchema') || text.includes('pgEnum') || text.includes('mysqlEnum')
+      )) {
+        drizzle.push({ file: f, kind: 'drizzle' });
+      }
+    } catch {
+      // Skip unreadable files
+    }
+  }
+
+  return { sql, prisma, drizzle, notes };
+}
+
+function numericCompare(a, b) {
+  const na = extractLeadingNumber(a);
+  const nb = extractLeadingNumber(b);
+  if (na !== null && nb !== null && na !== nb) return na - nb;
+  return a.localeCompare(b);
+}
+
+function extractLeadingNumber(path) {
+  const name = basename(path);
+  const m = name.match(/^(\d+)/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function parseFlywayVersion(path) {
+  const name = basename(path);
+  const m = name.match(/^V(\d+(?:\.\d+)*)/i);
+  if (!m) return 0;
+  return parseFloat(m[1]);
+}
+
+// ---------------------------------------------------------------------------
+// readSchema: read all sources and produce a finalized Schema
+// ---------------------------------------------------------------------------
+
+export function readSchema(root, options = {}) {
+  const { source } = options;
+  const notes = [];
+
+  const files = listFiles(root);
+  const sources = findSources(root, files);
+  notes.push(...sources.notes);
+
+  // If --source is given, filter to that path
+  let activeSources = sources;
+  if (source) {
+    const prefix = source.replace(/\\/g, '/').replace(/^\.\//, '');
+    activeSources = {
+      sql: sources.sql.filter(s => s.file.startsWith(prefix)),
+      prisma: sources.prisma.filter(s => s.file.startsWith(prefix)),
+      drizzle: sources.drizzle.filter(s => s.file.startsWith(prefix)),
+      notes: sources.notes,
+    };
+    if (activeSources.sql.length === 0 && activeSources.prisma.length === 0 && activeSources.drizzle.length === 0) {
+      notes.push(`No sources found under --source ${source}`);
+    }
+  }
+
+  // Read file contents
+  const prismaFiles = [];
+  for (const p of activeSources.prisma) {
+    try {
+      const text = readFileSync(join(root, p.file), 'utf-8');
+      prismaFiles.push({ file: p.file, text });
+    } catch {
+      notes.push(`Could not read ${p.file}`);
+    }
+  }
+
+  const drizzleFiles = [];
+  for (const d of activeSources.drizzle) {
+    try {
+      const text = readFileSync(join(root, d.file), 'utf-8');
+      drizzleFiles.push({ file: d.file, text });
+    } catch {
+      notes.push(`Could not read ${d.file}`);
+    }
+  }
+
+  const sqlFiles = [];
+  for (const s of activeSources.sql) {
+    try {
+      let text = readFileSync(join(root, s.file), 'utf-8');
+      // Apply upPart for dbmate/goose files
+      if (/--\s*migrate:up\b/i.test(text) || /--\s*\+goose\s+Up\b/i.test(text)) {
+        text = upPart(text);
+      }
+      sqlFiles.push({ file: s.file, text });
+    } catch {
+      notes.push(`Could not read ${s.file}`);
+    }
+  }
+
+  // Determine primary source
+  let schema = null;
+
+  if (prismaFiles.length > 0) {
+    schema = parsePrisma(prismaFiles);
+    // Merge SQL migrations for what Prisma cannot express
+    if (sqlFiles.length > 0) {
+      const sqlSchema = emptySchema(schema.dialect);
+      sqlSchema.source = 'code';
+      for (const sf of sqlFiles) {
+        applySql(sqlSchema, sf.text, { file: sf.file, dialect: schema.dialect });
+      }
+      schema = mergeSchemas(schema, [sqlSchema]);
+      notes.push('Merged SQL migrations into Prisma schema for policies, triggers, views, and other SQL-only features');
+    }
+  } else if (drizzleFiles.length > 0) {
+    schema = parseDrizzle(drizzleFiles);
+    if (sqlFiles.length > 0) {
+      const sqlSchema = emptySchema(schema.dialect);
+      sqlSchema.source = 'code';
+      for (const sf of sqlFiles) {
+        applySql(sqlSchema, sf.text, { file: sf.file, dialect: schema.dialect });
+      }
+      schema = mergeSchemas(schema, [sqlSchema]);
+      notes.push('Merged SQL migrations into Drizzle schema for policies, triggers, views, and other SQL-only features');
+    }
+  } else if (sqlFiles.length > 0) {
+    // SQL alone
+    const dialect = detectDialect(sqlFiles.map(f => f.text));
+    schema = emptySchema(dialect);
+    schema.source = 'code';
+    for (const sf of sqlFiles) {
+      schema.sources.push({ file: sf.file, kind: 'sql' });
+      applySql(schema, sf.text, { file: sf.file, dialect });
+    }
+  } else {
+    // No sources found
+    schema = emptySchema('postgres');
+    schema.source = 'code';
+    notes.push('No database schema sources found');
+  }
+
+  // Check for multiple independent databases (monorepo)
+  const dbGroups = detectDatabaseGroups(activeSources);
+  if (dbGroups.length > 1) {
+    // Pick the one with most tables
+    let best = null;
+    let bestCount = -1;
+    for (const group of dbGroups) {
+      const count = countTablesInGroup(root, group);
+      if (count > bestCount) {
+        bestCount = count;
+        best = group;
+      }
+    }
+    const others = dbGroups.filter(g => g !== best);
+    if (others.length > 0) {
+      const otherNames = others.map(g => g.name).join(', ');
+      notes.push(`Multiple databases detected. Using ${best.name} (${bestCount} tables). Others: ${otherNames}. Use --source <path> to pick one.`);
+    }
+  }
+
+  finalize(schema);
+  schema.notes = notes;
+  return schema;
+}
+
+// ---------------------------------------------------------------------------
+// Detect independent database groups (e.g. apps/a/prisma, apps/b/prisma)
+// ---------------------------------------------------------------------------
+
+function detectDatabaseGroups(sources) {
+  const groups = new Map(); // rootDir -> { name, sources: [] }
+
+  for (const s of [...sources.prisma, ...sources.drizzle, ...sources.sql]) {
+    // Find the "database root" - the directory containing the schema
+    let dbRoot = dirname(s.file);
+    // Go up to find a meaningful root
+    if (dbRoot.endsWith('/prisma') || dbRoot.endsWith('/drizzle') ||
+        dbRoot.endsWith('/migrations') || dbRoot.endsWith('/supabase')) {
+      dbRoot = dirname(dbRoot);
+    }
+    if (dbRoot === '.') dbRoot = '(root)';
+
+    if (!groups.has(dbRoot)) {
+      groups.set(dbRoot, { name: dbRoot, sources: [] });
+    }
+    groups.get(dbRoot).sources.push(s);
+  }
+
+  return [...groups.values()];
+}
+
+function countTablesInGroup(root, group) {
+  // Rough count: count CREATE TABLE in SQL, model in prisma, pgTable in drizzle
+  let count = 0;
+  for (const s of group.sources) {
+    try {
+      const text = readFileSync(join(root, s.file), 'utf-8');
+      if (s.kind === 'sql') {
+        const matches = text.match(/create\s+table/gi);
+        if (matches) count += matches.length;
+      } else if (s.kind === 'prisma') {
+        const matches = text.match(/^model\s+/gm);
+        if (matches) count += matches.length;
+      } else if (s.kind === 'drizzle') {
+        const matches = text.match(/(pgTable|mysqlTable|sqliteTable)\s*\(/g);
+        if (matches) count += matches.length;
+      }
+    } catch {
+      // Skip
+    }
+  }
+  return count;
+}

@@ -1,0 +1,369 @@
+// model.mjs — empty schema, ids, merge, normalise.
+// Shapes and signatures: docs/contract.md. Zero dependencies, Node 18+, ES modules.
+
+const DEFAULT_SCHEMAS = new Set(['', 'public', 'main', 'dbo']);
+
+export function defaultSchema(dialect) {
+  if (dialect === 'sqlite') return 'main';
+  if (dialect === 'mysql') return null;
+  return 'public';
+}
+
+export function emptySchema(dialect = 'postgres') {
+  return {
+    version: 1,
+    dialect: dialect || 'postgres',
+    source: 'code',
+    sources: [],
+    tables: [],
+    enums: [],
+    functions: [],
+    usage: [],
+    warnings: [],
+  };
+}
+
+// Bare name when the schema is public/main/dbo or absent, else schema.name.
+// Case is kept as given: readers fold unquoted Postgres identifiers themselves.
+export function tableId(schema, name) {
+  if (name === null || name === undefined) return null;
+  const s = schema === null || schema === undefined ? '' : String(schema);
+  if (DEFAULT_SCHEMAS.has(s.toLowerCase())) return String(name);
+  return `${s}.${name}`;
+}
+
+export function idEq(a, b) {
+  if (a === b) return true;
+  if (a === null || a === undefined || b === null || b === undefined) return false;
+  return String(a).toLowerCase() === String(b).toLowerCase();
+}
+
+export function sameName(a, b) {
+  if (a === b) return true;
+  if (a === null || a === undefined || b === null || b === undefined) return false;
+  return String(a).toLowerCase() === String(b).toLowerCase();
+}
+
+// Exact id, then case-insensitive id, then a unique bare-name match.
+export function findTable(schema, id) {
+  if (id === null || id === undefined) return null;
+  const tables = (schema && schema.tables) || [];
+  const exact = tables.find((t) => t.id === id);
+  if (exact) return exact;
+  const lower = String(id).toLowerCase();
+  const ci = tables.find((t) => String(t.id).toLowerCase() === lower);
+  if (ci) return ci;
+  if (!String(id).includes('.')) {
+    const byName = tables.filter((t) => String(t.name).toLowerCase() === lower);
+    if (byName.length === 1) return byName[0];
+  }
+  return null;
+}
+
+export function findColumn(table, name) {
+  if (!table || !Array.isArray(table.columns)) return null;
+  return (
+    table.columns.find((c) => c.name === name) ||
+    table.columns.find((c) => sameName(c.name, name)) ||
+    null
+  );
+}
+
+// The enum a column type refers to, if any. Type text may carry a schema,
+// parentheses (numeric(10,2)) and array markers (text[]).
+export function matchEnum(schema, type) {
+  if (!type || !schema || !Array.isArray(schema.enums)) return null;
+  let base = String(type).trim();
+  while (base.endsWith('[]')) base = base.slice(0, -2).trim();
+  const paren = base.indexOf('(');
+  if (paren >= 0) base = base.slice(0, paren).trim();
+  const last = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : base;
+  const lower = last.toLowerCase();
+  if (!lower) return null;
+  return (
+    schema.enums.find((e) => {
+      const id = String(e.id ?? '').toLowerCase();
+      const name = String(e.name ?? '').toLowerCase();
+      const idLast = id.includes('.') ? id.slice(id.lastIndexOf('.') + 1) : id;
+      return id === lower || name === lower || idLast === lower;
+    }) || null
+  );
+}
+
+function dedupeBy(arr, keyFn) {
+  const seen = new Set();
+  const out = [];
+  for (const x of arr) {
+    if (x === null || x === undefined) continue;
+    const k = keyFn(x);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(x);
+  }
+  return out;
+}
+
+function deepCopy(x) {
+  if (x === undefined) return undefined;
+  return JSON.parse(JSON.stringify(x));
+}
+
+function indexKey(i) {
+  if (i.name !== null && i.name !== undefined) return `n:${i.name}`;
+  return JSON.stringify([i.columns, i.unique, i.where, i.method]);
+}
+
+function normalizeTable(t, dialect) {
+  if (t.id === null || t.id === undefined) t.id = tableId(t.schema, t.name);
+  if (t.schema === undefined) t.schema = defaultSchema(dialect);
+  t.kind = t.kind ?? 'table';
+  t.external = !!t.external;
+  t.comment = t.comment ?? null;
+  t.columns = Array.isArray(t.columns) ? t.columns : [];
+  for (const c of t.columns) {
+    if (c.nullable === undefined) c.nullable = true;
+    c.default = c.default ?? null;
+    c.primaryKey = !!c.primaryKey;
+    c.unique = !!c.unique;
+    c.generated = !!c.generated;
+    c.enum = c.enum ?? null;
+    c.comment = c.comment ?? null;
+  }
+  t.columns = dedupeBy(t.columns, (c) => c.name);
+  t.primaryKey = Array.isArray(t.primaryKey) ? [...t.primaryKey] : [];
+  t.foreignKeys = dedupeBy(
+    (Array.isArray(t.foreignKeys) ? t.foreignKeys : []).map((fk) => ({
+      name: fk.name ?? null,
+      columns: Array.isArray(fk.columns) ? [...fk.columns] : [],
+      refTable: fk.refTable ?? null,
+      refColumns: Array.isArray(fk.refColumns) ? [...fk.refColumns] : [],
+      onDelete: fk.onDelete ?? null,
+      onUpdate: fk.onUpdate ?? null,
+    })),
+    (fk) => JSON.stringify([fk.name, fk.columns, fk.refTable, fk.refColumns, fk.onDelete, fk.onUpdate])
+  );
+  t.uniques = dedupeBy(
+    (Array.isArray(t.uniques) ? t.uniques : []).map((u) => ({
+      name: u.name ?? null,
+      columns: Array.isArray(u.columns) ? [...u.columns] : [],
+    })),
+    (u) => JSON.stringify([u.name, u.columns])
+  );
+  t.indexes = dedupeBy(
+    (Array.isArray(t.indexes) ? t.indexes : []).map((i) => ({
+      name: i.name ?? null,
+      columns: Array.isArray(i.columns) ? [...i.columns] : [],
+      unique: !!i.unique,
+      where: i.where ?? null,
+      method: i.method ?? null,
+    })),
+    indexKey
+  );
+  t.checks = dedupeBy(
+    (Array.isArray(t.checks) ? t.checks : []).map((c) => ({ name: c.name ?? null, expression: c.expression ?? '' })),
+    (c) => JSON.stringify([c.name, c.expression])
+  );
+  t.rls = { enabled: !!(t.rls && t.rls.enabled), forced: !!(t.rls && t.rls.forced) };
+  t.policies = dedupeBy(Array.isArray(t.policies) ? t.policies : [], (p) => p.name);
+  t.triggers = dedupeBy(Array.isArray(t.triggers) ? t.triggers : [], (tr) => tr.name);
+  t.definition = t.definition ?? null;
+  t.dependsOn = Array.isArray(t.dependsOn) ? [...t.dependsOn] : [];
+  t.stats = t.stats ?? null;
+  t.file = t.file ?? null;
+  t.line = t.line ?? null;
+}
+
+function ensureExternal(schema, refId, referrer) {
+  if (refId === null || refId === undefined || refId === '') return;
+  if (findTable(schema, refId)) return;
+  const id = String(refId);
+  const dot = id.indexOf('.');
+  const schemaName = dot >= 0 ? id.slice(0, dot) : defaultSchema(schema.dialect);
+  const name = dot >= 0 ? id.slice(dot + 1) : id;
+  schema.tables.push({
+    id,
+    schema: schemaName,
+    name,
+    kind: 'table',
+    external: true,
+    comment: null,
+    columns: [],
+    primaryKey: [],
+    foreignKeys: [],
+    uniques: [],
+    indexes: [],
+    checks: [],
+    rls: { enabled: false, forced: false },
+    policies: [],
+    triggers: [],
+    definition: null,
+    dependsOn: [],
+    stats: null,
+    file: referrer ? referrer.file ?? null : null,
+    line: referrer ? referrer.line ?? null : null,
+  });
+}
+
+// Adds external tables for unknown refs, fills refColumns from the target's
+// primary key, sets column flags, removes duplicates. Mutates and returns schema.
+export function finalize(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  schema.version = schema.version ?? 1;
+  schema.dialect = schema.dialect ?? 'postgres';
+  schema.source = schema.source ?? 'code';
+  schema.sources = Array.isArray(schema.sources) ? schema.sources : [];
+  schema.tables = Array.isArray(schema.tables) ? schema.tables : [];
+  schema.enums = Array.isArray(schema.enums) ? schema.enums : [];
+  schema.functions = Array.isArray(schema.functions) ? schema.functions : [];
+  schema.usage = Array.isArray(schema.usage) ? schema.usage : [];
+  schema.warnings = Array.isArray(schema.warnings) ? schema.warnings : [];
+
+  // duplicate tables: first wins
+  {
+    const seen = new Set();
+    schema.tables = schema.tables.filter((t) => {
+      if (!t || t.id === null || t.id === undefined) return false;
+      if (seen.has(t.id)) return false;
+      seen.add(t.id);
+      return true;
+    });
+  }
+
+  for (const t of schema.tables) normalizeTable(t, schema.dialect);
+  schema.enums = dedupeBy(schema.enums, (e) => e.id);
+  schema.functions = dedupeBy(schema.functions, (f) => f.id);
+
+  // resolve foreign keys and view dependencies; external stubs for unknown refs
+  for (const t of [...schema.tables]) {
+    for (const fk of t.foreignKeys) {
+      if (fk.refTable === null || fk.refTable === undefined) continue;
+      const target = findTable(schema, fk.refTable);
+      if (target) {
+        fk.refTable = target.id;
+        if (!fk.refColumns || fk.refColumns.length === 0) fk.refColumns = [...(target.primaryKey || [])];
+      } else {
+        ensureExternal(schema, fk.refTable, t);
+      }
+    }
+    if (t.kind === 'view' || t.kind === 'materialized_view') {
+      const deps = [];
+      for (const d of t.dependsOn) {
+        const target = findTable(schema, d);
+        if (target) {
+          if (!deps.includes(target.id)) deps.push(target.id);
+        } else {
+          ensureExternal(schema, d, t);
+          if (!deps.includes(d)) deps.push(d);
+        }
+      }
+      t.dependsOn = deps;
+    }
+  }
+
+  // column flags (additive: never clears a flag a reader set itself)
+  for (const t of schema.tables) {
+    for (const c of t.columns) {
+      if (t.primaryKey.some((pk) => sameName(pk, c.name))) {
+        c.primaryKey = true;
+        c.nullable = false;
+      }
+      if (!c.unique) {
+        c.unique =
+          t.uniques.some((u) => u.columns.length === 1 && sameName(u.columns[0], c.name)) ||
+          t.indexes.some((i) => i.unique && !i.where && i.columns.length === 1 && sameName(i.columns[0], c.name));
+      }
+      if (c.enum === null || c.enum === undefined) {
+        const e = matchEnum(schema, c.type);
+        if (e) c.enum = e.id;
+      }
+    }
+  }
+
+  // function table lists: canonical ids, deduped
+  for (const f of schema.functions) {
+    const tabs = [];
+    for (const d of f.tables || []) {
+      const target = findTable(schema, d);
+      const id = target ? target.id : d;
+      if (!tabs.includes(id)) tabs.push(id);
+    }
+    f.tables = tabs;
+  }
+
+  schema.warnings = dedupeBy(schema.warnings, (w) => JSON.stringify([w.file, w.line, w.message]));
+  return schema;
+}
+
+// primary wins; others fill in only what is missing: whole tables, and on
+// existing tables comments, policies, indexes, uniques, checks, triggers and
+// RLS, plus enums, functions, sources, warnings and usage at the top level.
+// Mutates and returns primary.
+export function mergeSchemas(primary, others) {
+  if (!primary || typeof primary !== 'object') return primary;
+  primary.sources = Array.isArray(primary.sources) ? primary.sources : [];
+  primary.tables = Array.isArray(primary.tables) ? primary.tables : [];
+  primary.enums = Array.isArray(primary.enums) ? primary.enums : [];
+  primary.functions = Array.isArray(primary.functions) ? primary.functions : [];
+  primary.usage = Array.isArray(primary.usage) ? primary.usage : [];
+  primary.warnings = Array.isArray(primary.warnings) ? primary.warnings : [];
+  const list = (Array.isArray(others) ? others : [others]).filter(Boolean);
+  for (const other of list) {
+    if (other === primary) continue;
+    for (const s of other.sources || []) {
+      if (!primary.sources.some((x) => x.file === s.file && x.kind === s.kind)) primary.sources.push({ ...s });
+    }
+    for (const t of other.tables || []) {
+      if (!t) continue;
+      const existing = findTable(primary, t.id);
+      if (!existing) {
+        primary.tables.push(deepCopy(t));
+        continue;
+      }
+      if (!existing.comment && t.comment) existing.comment = t.comment;
+      existing.policies = Array.isArray(existing.policies) ? existing.policies : [];
+      existing.indexes = Array.isArray(existing.indexes) ? existing.indexes : [];
+      existing.uniques = Array.isArray(existing.uniques) ? existing.uniques : [];
+      existing.checks = Array.isArray(existing.checks) ? existing.checks : [];
+      existing.triggers = Array.isArray(existing.triggers) ? existing.triggers : [];
+      for (const p of t.policies || []) {
+        if (!existing.policies.some((x) => x.name === p.name)) existing.policies.push(deepCopy(p));
+      }
+      for (const i of t.indexes || []) {
+        if (!existing.indexes.some((x) => indexKey(x) === indexKey(i))) existing.indexes.push(deepCopy(i));
+      }
+      for (const u of t.uniques || []) {
+        const k = JSON.stringify([u.name, u.columns]);
+        if (!existing.uniques.some((x) => JSON.stringify([x.name, x.columns]) === k)) existing.uniques.push(deepCopy(u));
+      }
+      for (const c of t.checks || []) {
+        if (!existing.checks.some((x) => x.name === c.name && x.expression === c.expression)) existing.checks.push(deepCopy(c));
+      }
+      for (const tr of t.triggers || []) {
+        if (!existing.triggers.some((x) => x.name === tr.name)) existing.triggers.push(deepCopy(tr));
+      }
+      if (
+        existing.rls && !existing.rls.enabled && !existing.rls.forced &&
+        t.rls && (t.rls.enabled || t.rls.forced)
+      ) {
+        existing.rls = { enabled: !!t.rls.enabled, forced: !!t.rls.forced };
+      }
+    }
+    for (const e of other.enums || []) {
+      if (!primary.enums.some((x) => x.id === e.id)) primary.enums.push(deepCopy(e));
+    }
+    for (const f of other.functions || []) {
+      if (!primary.functions.some((x) => x.id === f.id)) primary.functions.push(deepCopy(f));
+    }
+    for (const w of other.warnings || []) {
+      if (!primary.warnings.some((x) => x.file === w.file && x.line === w.line && x.message === w.message)) {
+        primary.warnings.push({ ...w });
+      }
+    }
+    for (const u of other.usage || []) {
+      if (!primary.usage.some((x) => x.table === u.table && x.file === u.file && x.line === u.line && x.op === u.op)) {
+        primary.usage.push({ ...u });
+      }
+    }
+  }
+  return primary;
+}

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="dbplan-token" content="">
+<title>dbplan</title>
+<!--
+  dbplan map page template. build.mjs fills it as docs/contract.md "The page"
+  describes: the CSP meta content (own scripts by SHA-256 hash, connect-src
+  'self'), viewer.css inside the style element, vendor/elk.bundled.js and
+  viewer.js inside the two script elements at the bottom, plan.json inside the
+  application/json script element (with "<" written as \u003c), and the three
+  font placeholders in viewer.css (FONT INSTRUMENT SANS, FONT IBM PLEX MONO 400,
+  FONT IBM PLEX MONO 500, each a data URI of the matching file in vendor/fonts).
+  The server replaces the dbplan-token meta content when it serves the page.
+  No inline event handlers and no style attributes in this file: all data goes
+  in through textContent, positions are set through element.style from viewer.js.
+-->
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<div id="app">
+
+  <header id="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true" focusable="false">
+        <!-- a room plan with a door arc, which also reads as a table of rows -->
+        <path class="logo-ink" d="M3.5 3.5 H20.5 V20.5 H18 M13 20.5 H3.5 V3.5"/>
+        <path class="logo-ink" d="M13 20.5 V15.5"/>
+        <path class="logo-thin" d="M13 15.5 A5 5 0 0 1 18 20.5"/>
+        <path class="logo-thin" d="M6.5 8 H17 M6.5 11.5 H17 M6.5 15 H11"/>
+      </svg>
+      <span id="project-name" class="project-name"></span>
+    </div>
+    <nav id="breadcrumb" data-testid="breadcrumb" aria-label="Breadcrumb"></nav>
+    <div id="topbar-actions" class="topbar-actions">
+      <button type="button" id="btn-search" class="tbtn" data-testid="search-button" aria-label="Search (slash or Control K)">
+        <svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" class="icon-stroke"/><path d="M10.5 10.5 L14 14" class="icon-stroke"/></svg>
+        <span class="tbtn-label">Search</span>
+        <kbd class="kbd">/</kbd>
+      </button>
+      <button type="button" id="btn-tour" class="tbtn" data-testid="tour-button">Start here</button>
+      <button type="button" id="btn-journeys" class="tbtn" data-testid="journeys-button">Journeys</button>
+      <button type="button" id="btn-health" class="tbtn" data-testid="health-button">Health<span id="health-count" class="count" hidden></span></button>
+      <button type="button" id="btn-recent" class="tbtn" data-testid="recent-button" hidden>Recent work</button>
+      <div id="mode-switch" class="segmented" data-testid="mode-switch" role="group" aria-label="Detail level">
+        <button type="button" data-mode="simple" aria-pressed="true">Simple</button>
+        <button type="button" data-mode="developer" aria-pressed="false">Developer</button>
+      </div>
+      <button type="button" id="btn-export" class="tbtn" data-testid="export-button">Export</button>
+      <button type="button" id="btn-theme" class="tbtn icon-only" data-testid="theme-toggle" aria-label="Switch between paper and blueprint">
+        <svg class="icon icon-sun" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="3.2" class="icon-stroke"/><path d="M8 1.5 V3 M8 13 V14.5 M1.5 8 H3 M13 8 H14.5 M3.4 3.4 L4.4 4.4 M11.6 11.6 L12.6 12.6 M12.6 3.4 L11.6 4.4 M4.4 11.6 L3.4 12.6" class="icon-stroke"/></svg>
+        <svg class="icon icon-moon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M13.5 9.5 A6 6 0 0 1 6.5 2.5 A6 6 0 1 0 13.5 9.5 Z" class="icon-stroke"/></svg>
+      </button>
+      <button type="button" id="btn-help" class="tbtn icon-only" aria-label="Help and keyboard shortcuts">
+        <svg class="icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.2" class="icon-stroke"/><path d="M6.2 6.2 A1.9 1.9 0 1 1 8 9 V9.6" class="icon-stroke"/><circle cx="8" cy="11.6" r="0.9" class="icon-fill"/></svg>
+      </button>
+      <button type="button" id="btn-menu" class="tbtn icon-only" aria-label="Menu" aria-expanded="false" aria-controls="menu-pop">
+        <svg class="icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M2.5 4.5 H13.5 M2.5 8 H13.5 M2.5 11.5 H13.5" class="icon-stroke"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="menu-pop" class="menu-pop" hidden role="menu" aria-label="Menu"></div>
+
+  <main id="main">
+    <div id="canvas" data-testid="canvas" tabindex="0" role="application" aria-label="Database map. Drag to pan, Control plus wheel to zoom, 0 to fit.">
+      <div id="layer">
+        <svg id="edges" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"></svg>
+        <div id="rooms"></div>
+        <div id="cards"></div>
+        <div id="callouts"></div>
+      </div>
+      <div id="view-switch" class="view-switch" role="group" aria-label="Map view"></div>
+      <div id="zoom-controls" class="zoom-controls" role="group" aria-label="Zoom">
+        <button type="button" id="zoom-in" data-testid="zoom-in" aria-label="Zoom in">+</button>
+        <button type="button" id="zoom-out" data-testid="zoom-out" aria-label="Zoom out">-</button>
+        <button type="button" id="zoom-fit" data-testid="zoom-fit" aria-label="Fit to screen (0)">Fit</button>
+      </div>
+      <div id="canvas-empty" class="canvas-empty" hidden></div>
+
+      <div id="player" data-testid="player" class="player" hidden role="region" aria-label="Guided tour">
+        <div class="player-text">
+          <div id="player-title" class="player-title"></div>
+          <div id="player-note" class="player-note" aria-live="polite"></div>
+        </div>
+        <div class="player-controls">
+          <span id="player-status" class="player-status"></span>
+          <button type="button" id="player-prev" class="btn">Previous</button>
+          <button type="button" id="player-next" data-testid="player-next" class="btn">Next</button>
+          <button type="button" id="player-close" class="btn icon-only" aria-label="Close tour">
+            <svg class="icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false"><path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5" class="icon-stroke"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="ask-bar" class="ask-bar">
+        <form id="ask-form" autocomplete="off">
+          <input type="text" id="ask-input" data-testid="ask-input" placeholder="Ask about your data..." aria-label="Ask about your data" maxlength="4000">
+          <button type="submit" id="ask-send" class="btn primary">Ask</button>
+          <button type="button" id="ask-stop" class="btn" hidden>Stop</button>
+        </form>
+        <div id="ask-progress" class="ask-progress" aria-live="polite" hidden></div>
+      </div>
+    </div>
+
+    <aside id="panel" data-testid="panel" tabindex="-1" aria-label="Details" hidden></aside>
+    <aside id="ask-panel" data-testid="ask-answer" tabindex="-1" aria-label="Answer" aria-live="polite" hidden></aside>
+  </main>
+
+  <div id="search-overlay" data-testid="search" class="overlay" hidden>
+    <div class="search-box" role="dialog" aria-modal="true" aria-label="Search">
+      <input type="text" id="search-input" data-testid="search-input" placeholder="Search tables, columns, areas, files..." aria-label="Search tables, columns, areas and files" autocomplete="off" spellcheck="false">
+      <div id="search-results" class="search-results" role="listbox" aria-label="Results"></div>
+      <div class="search-hint">Arrow keys to move, Enter to open, Escape to close</div>
+    </div>
+  </div>
+
+  <div id="export-dialog" class="overlay" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="export-title">
+      <h2 id="export-title" class="dialog-title">Export this map</h2>
+      <p class="dialog-text">Downloads one HTML file that opens and works on its own, with no server.</p>
+      <label class="check"><input type="checkbox" id="export-recent"> Include recent work</label>
+      <label class="check"><input type="checkbox" id="export-health"> Include health findings</label>
+      <p class="dialog-warn" id="export-health-warn" hidden>Health lists the weak spots of this database. Leave it off if you share the file widely.</p>
+      <p class="dialog-text small">Always removed: the project folder path, code file paths under Used by, and the Ask bar.</p>
+      <div class="dialog-actions">
+        <button type="button" id="export-cancel" class="btn">Cancel</button>
+        <button type="button" id="export-go" class="btn primary">Download</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="help-dialog" class="overlay" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <h2 id="help-title" class="dialog-title">About this map</h2>
+      <div id="help-body" class="dialog-text"></div>
+      <div class="dialog-actions">
+        <button type="button" id="help-close" class="btn primary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="sr-status" class="sr-only" aria-live="polite"></div>
+</div>
+
+<script type="application/json" id="plan">__PLAN_JSON__</script>
+<script>/*__ELK__*/</script>
+<script>/*__APP__*/</script>
+</body>
+</html>

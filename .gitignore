@@ -1,0 +1,6 @@
+.work/
+node_modules/
+.DS_Store
+/dbplan/
+test-results/
+.playwright-cli/

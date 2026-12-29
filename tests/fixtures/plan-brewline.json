@@ -1,0 +1,5191 @@
+{
+  "version": 1,
+  "meta": {
+    "project": "Brewline",
+    "summary": "A coffee subscription shop. Customers pick a plan, the roastery roasts to order, and every bag is tracked from roast to doorstep.",
+    "audience": "everyone",
+    "dialect": "postgres",
+    "builtAt": "2026-12-29T18:04:00Z",
+    "engine": "vibe",
+    "sources": [
+      {
+        "file": "supabase/migrations/001_init.sql",
+        "kind": "sql"
+      },
+      {
+        "file": "supabase/migrations/002_subscriptions.sql",
+        "kind": "sql"
+      },
+      {
+        "file": "supabase/migrations/003_refunds.sql",
+        "kind": "sql"
+      }
+    ],
+    "live": {
+      "readAt": "2026-12-29T18:01:00Z"
+    },
+    "root": "/home/sam/projects/brewline",
+    "dbplanVersion": "0.4.0"
+  },
+  "areas": [
+    {
+      "id": "people",
+      "name": "People and accounts",
+      "summary": "Who buys the coffee and where it goes.",
+      "tables": [
+        "customers",
+        "addresses",
+        "tastes",
+        "auth.users"
+      ]
+    },
+    {
+      "id": "catalog",
+      "name": "The coffee catalog",
+      "summary": "What the roastery offers and how it is ground.",
+      "tables": [
+        "coffees",
+        "plans",
+        "grinds"
+      ]
+    },
+    {
+      "id": "sales",
+      "name": "Orders and payments",
+      "summary": "One-off orders, what was in them, and the money.",
+      "tables": [
+        "orders",
+        "order_items",
+        "payments",
+        "shipments",
+        "customer_order_summary"
+      ]
+    },
+    {
+      "id": "subscriptions",
+      "name": "Subscriptions",
+      "summary": "Recurring deliveries, pauses and changes.",
+      "tables": [
+        "subscriptions",
+        "subscription_items",
+        "deliveries",
+        "pauses"
+      ]
+    },
+    {
+      "id": "ops",
+      "name": "Roastery and support",
+      "summary": "Roast batches, refunds, tickets and the audit log.",
+      "tables": [
+        "roast_batches",
+        "refunds",
+        "support_tickets",
+        "audit_log"
+      ]
+    }
+  ],
+  "tables": [
+    {
+      "id": "customers",
+      "schema": "public",
+      "name": "customers",
+      "kind": "table",
+      "external": false,
+      "comment": "People who buy coffee.",
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The customer id",
+          "foreignKey": null
+        },
+        {
+          "name": "auth_user_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Their Supabase sign-in account",
+          "foreignKey": {
+            "table": "auth.users",
+            "column": "id"
+          }
+        },
+        {
+          "name": "email",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Email for receipts and signing in",
+          "foreignKey": null
+        },
+        {
+          "name": "full_name",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Name on the account",
+          "foreignKey": null
+        },
+        {
+          "name": "phone",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Phone for delivery questions",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the account was created",
+          "foreignKey": null
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the row last changed",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "auth_user_id"
+          ],
+          "refTable": "auth.users",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "email"
+          ]
+        },
+        {
+          "name": null,
+          "columns": [
+            "auth_user_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "customers_auth_user_idx",
+          "columns": [
+            "auth_user_id"
+          ],
+          "unique": true,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "customers_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "auth.uid() = auth_user_id",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 31
+        },
+        {
+          "name": "customers_insert_own",
+          "command": "insert",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": null,
+          "check": "auth.uid() = auth_user_id",
+          "file": "supabase/migrations/001_init.sql",
+          "line": 32
+        },
+        {
+          "name": "customers_public_read",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "anon"
+          ],
+          "using": "true",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 33
+        }
+      ],
+      "triggers": [
+        {
+          "name": "customers_touch",
+          "timing": "before",
+          "events": [
+            "update"
+          ],
+          "function": "touch_updated_at"
+        }
+      ],
+      "definition": null,
+      "stats": {
+        "rows": 1893,
+        "bytes": 421888
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 12,
+      "label": "Customers",
+      "summary": "One row per person with an account. Contact details and the link to their sign-in.",
+      "area": "people",
+      "usedBy": [
+        {
+          "file": "src/checkout.ts",
+          "line": 18,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/profile.ts",
+          "line": 42,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/profile.ts",
+          "line": 87,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [
+        "policy-open-read:customers:email,phone"
+      ],
+      "recent": null
+    },
+    {
+      "id": "addresses",
+      "schema": "public",
+      "name": "addresses",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The address id",
+          "foreignKey": null
+        },
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Who this address belongs to",
+          "foreignKey": {
+            "table": "customers",
+            "column": "id"
+          }
+        },
+        {
+          "name": "line1",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Street and number",
+          "foreignKey": null
+        },
+        {
+          "name": "line2",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Apartment, floor, company",
+          "foreignKey": null
+        },
+        {
+          "name": "city",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "City",
+          "foreignKey": null
+        },
+        {
+          "name": "postal_code",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Postal code",
+          "foreignKey": null
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "nullable": false,
+          "default": "'NL'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Country code",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it was saved",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "customer_id"
+          ],
+          "refTable": "customers",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "addresses_customer_idx",
+          "columns": [
+            "customer_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "addresses_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 88
+        },
+        {
+          "name": "addresses_write_own",
+          "command": "insert",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": null,
+          "check": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "file": "supabase/migrations/001_init.sql",
+          "line": 89
+        },
+        {
+          "name": "addresses_delete_all",
+          "command": "delete",
+          "permissive": true,
+          "roles": [
+            "public"
+          ],
+          "using": "true",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 90
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 2410,
+        "bytes": 507904
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 60,
+      "label": "Addresses",
+      "summary": "Delivery addresses saved by customers. An order can ship to any of them.",
+      "area": "people",
+      "usedBy": [
+        {
+          "file": "src/checkout.ts",
+          "line": 66,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/addresses.ts",
+          "line": 12,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/addresses.ts",
+          "line": 30,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/addresses.ts",
+          "line": 55,
+          "op": "delete",
+          "how": "supabase"
+        }
+      ],
+      "health": [
+        "policy-open-write:addresses:"
+      ],
+      "recent": null
+    },
+    {
+      "id": "tastes",
+      "schema": "public",
+      "name": "tastes",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The profile id",
+          "foreignKey": null
+        },
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The customer this profile belongs to",
+          "foreignKey": {
+            "table": "customers",
+            "column": "id"
+          }
+        },
+        {
+          "name": "favorite_coffee_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Their usual coffee, when they have one",
+          "foreignKey": {
+            "table": "coffees",
+            "column": "id"
+          }
+        },
+        {
+          "name": "roast_level",
+          "type": "roast_level",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "roast_level",
+          "comment": null,
+          "description": "How dark they like the roast",
+          "foreignKey": null
+        },
+        {
+          "name": "grind_preference",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Usual grind, in their own words",
+          "foreignKey": null
+        },
+        {
+          "name": "notes",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Free-text notes for the roaster",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the profile was made",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "customer_id"
+          ],
+          "refTable": "customers",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "favorite_coffee_id"
+          ],
+          "refTable": "coffees",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "customer_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "tastes_coffee_idx",
+          "columns": [
+            "favorite_coffee_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "tastes_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 121
+        },
+        {
+          "name": "tastes_write_own",
+          "command": "all",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "check": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "file": "supabase/migrations/001_init.sql",
+          "line": 122
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 1204,
+        "bytes": 245760
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 100,
+      "label": "Taste profiles",
+      "summary": "What each customer likes: roast level, grind and notes for the roastery. One per customer.",
+      "area": "people",
+      "usedBy": [
+        {
+          "file": "src/account/taste.ts",
+          "line": 9,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/taste.ts",
+          "line": 24,
+          "op": "write",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "auth.users",
+      "schema": "auth",
+      "name": "users",
+      "kind": "table",
+      "external": true,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The auth account id",
+          "foreignKey": null
+        },
+        {
+          "name": "email",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Sign-in email",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the account was made",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [],
+      "uniques": [],
+      "indexes": [],
+      "checks": [],
+      "rls": {
+        "enabled": false,
+        "forced": false
+      },
+      "policies": [],
+      "triggers": [],
+      "definition": null,
+      "stats": null,
+      "file": null,
+      "line": null,
+      "label": "Sign-in accounts",
+      "summary": "Kept by Supabase, not by Brewline. We only store the link to them.",
+      "area": "people",
+      "usedBy": [],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "coffees",
+      "schema": "public",
+      "name": "coffees",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The coffee id",
+          "foreignKey": null
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Name on the bag",
+          "foreignKey": null
+        },
+        {
+          "name": "origin",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Country or region",
+          "foreignKey": null
+        },
+        {
+          "name": "roast_level",
+          "type": "roast_level",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "roast_level",
+          "comment": null,
+          "description": "How dark it is roasted",
+          "foreignKey": null
+        },
+        {
+          "name": "sample_price",
+          "type": "real",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Price of a sample bag",
+          "foreignKey": null
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Tasting notes shown on the site",
+          "foreignKey": null
+        },
+        {
+          "name": "active",
+          "type": "boolean",
+          "nullable": false,
+          "default": "true",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Still offered in the shop",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it was added",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "name"
+          ]
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "coffees_read_all",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "anon",
+            "authenticated"
+          ],
+          "using": "true",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 158
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 24,
+        "bytes": 16384
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 140,
+      "label": "Coffees",
+      "summary": "Every coffee the roastery sells, with origin, roast and tasting notes.",
+      "area": "catalog",
+      "usedBy": [
+        {
+          "file": "src/catalog/coffees.ts",
+          "line": 5,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "app/routes/menu.tsx",
+          "line": 31,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/roastery/batches.ts",
+          "line": 14,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [
+        "money-float:coffees:sample_price"
+      ],
+      "recent": null
+    },
+    {
+      "id": "plans",
+      "schema": "public",
+      "name": "plans",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The plan id",
+          "foreignKey": null
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Plan name, for example The Weekly Two",
+          "foreignKey": null
+        },
+        {
+          "name": "bags_per_delivery",
+          "type": "integer",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Bags in each delivery",
+          "foreignKey": null
+        },
+        {
+          "name": "interval",
+          "type": "plan_interval",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "plan_interval",
+          "comment": null,
+          "description": "How often it renews",
+          "foreignKey": null
+        },
+        {
+          "name": "price_cents",
+          "type": "integer",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Price per delivery in cents",
+          "foreignKey": null
+        },
+        {
+          "name": "active",
+          "type": "boolean",
+          "nullable": false,
+          "default": "true",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Can still be subscribed to",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the plan was added",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "name"
+          ]
+        }
+      ],
+      "indexes": [],
+      "checks": [
+        {
+          "name": "plans_price_nonneg",
+          "expression": "price_cents >= 0"
+        }
+      ],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "plans_read_all",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "anon",
+            "authenticated"
+          ],
+          "using": "true",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 186
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 4,
+        "bytes": 8192
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 170,
+      "label": "Subscription plans",
+      "summary": "The plans customers can subscribe to: how many bags and how often.",
+      "area": "catalog",
+      "usedBy": [
+        {
+          "file": "src/subscribe/plans.ts",
+          "line": 8,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "app/routes/subscribe.tsx",
+          "line": 44,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "grinds",
+      "schema": "public",
+      "name": "grinds",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The grind id",
+          "foreignKey": null
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Name shown at checkout",
+          "foreignKey": null
+        },
+        {
+          "name": "sort_order",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Order in the picker",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "name"
+          ]
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "grinds_read_all",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "anon",
+            "authenticated"
+          ],
+          "using": "true",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 204
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 3,
+        "bytes": 8192
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 196,
+      "label": "Grind options",
+      "summary": "How the coffee is ground before shipping: whole bean, filter, espresso.",
+      "area": "catalog",
+      "usedBy": [
+        {
+          "file": "src/checkout.ts",
+          "line": 102,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "orders",
+      "schema": "public",
+      "name": "orders",
+      "kind": "table",
+      "external": false,
+      "comment": "Checkouts, one-off or from a subscription.",
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The order id",
+          "foreignKey": null
+        },
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Who placed the order",
+          "foreignKey": {
+            "table": "customers",
+            "column": "id"
+          }
+        },
+        {
+          "name": "subscription_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Set when the order comes from a subscription",
+          "foreignKey": {
+            "table": "subscriptions",
+            "column": "id"
+          }
+        },
+        {
+          "name": "shipping_address_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Where the order ships",
+          "foreignKey": {
+            "table": "addresses",
+            "column": "id"
+          }
+        },
+        {
+          "name": "status",
+          "type": "order_status",
+          "nullable": false,
+          "default": "'pending'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "order_status",
+          "comment": null,
+          "description": "Where the order is: pending, paid, packing, shipped, delivered, cancelled",
+          "foreignKey": null
+        },
+        {
+          "name": "total_cents",
+          "type": "integer",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Total in cents",
+          "foreignKey": null
+        },
+        {
+          "name": "placed_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the order was placed",
+          "foreignKey": null
+        },
+        {
+          "name": "note",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Gift message or delivery note",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the row was created",
+          "foreignKey": null
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the row last changed",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "customer_id"
+          ],
+          "refTable": "customers",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "subscription_id"
+          ],
+          "refTable": "subscriptions",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "shipping_address_id"
+          ],
+          "refTable": "addresses",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "orders_customer_idx",
+          "columns": [
+            "customer_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "orders_status_idx",
+          "columns": [
+            "status"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "orders_placed_at_idx",
+          "columns": [
+            "placed_at"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "orders_subscription_idx",
+          "columns": [
+            "subscription_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "orders_address_idx",
+          "columns": [
+            "shipping_address_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [
+        {
+          "name": "orders_total_nonneg",
+          "expression": "total_cents >= 0"
+        }
+      ],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "orders_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 246
+        },
+        {
+          "name": "orders_insert_own",
+          "command": "insert",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": null,
+          "check": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "file": "supabase/migrations/001_init.sql",
+          "line": 247
+        }
+      ],
+      "triggers": [
+        {
+          "name": "orders_touch",
+          "timing": "before",
+          "events": [
+            "update"
+          ],
+          "function": "touch_updated_at"
+        }
+      ],
+      "definition": null,
+      "stats": {
+        "rows": 4821,
+        "bytes": 1482752
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 210,
+      "label": "Orders",
+      "summary": "One row for each checkout, one-off or renewed from a subscription.",
+      "area": "sales",
+      "usedBy": [
+        {
+          "file": "src/checkout.ts",
+          "line": 140,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/orders.ts",
+          "line": 15,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "app/routes/account/orders.tsx",
+          "line": 22,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "supabase/functions/renew-subscriptions/index.ts",
+          "line": 44,
+          "op": "write",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "order_items",
+      "schema": "public",
+      "name": "order_items",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The line id",
+          "foreignKey": null
+        },
+        {
+          "name": "order_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The order this line belongs to",
+          "foreignKey": {
+            "table": "orders",
+            "column": "id"
+          }
+        },
+        {
+          "name": "coffee_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Which coffee",
+          "foreignKey": {
+            "table": "coffees",
+            "column": "id"
+          }
+        },
+        {
+          "name": "grind_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "How it is ground",
+          "foreignKey": {
+            "table": "grinds",
+            "column": "id"
+          }
+        },
+        {
+          "name": "quantity",
+          "type": "integer",
+          "nullable": false,
+          "default": "1",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Number of bags",
+          "foreignKey": null
+        },
+        {
+          "name": "unit_price_cents",
+          "type": "integer",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Price per bag when the order was placed",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "order_id"
+          ],
+          "refTable": "orders",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "coffee_id"
+          ],
+          "refTable": "coffees",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "grind_id"
+          ],
+          "refTable": "grinds",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "order_items_order_idx",
+          "columns": [
+            "order_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "order_items_coffee_idx",
+          "columns": [
+            "coffee_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "order_items_grind_idx",
+          "columns": [
+            "grind_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [
+        {
+          "name": "order_items_quantity_pos",
+          "expression": "quantity > 0"
+        }
+      ],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "order_items_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "order_id in (select id from orders where customer_id in (select id from customers where auth_user_id = auth.uid()))",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 282
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 11204,
+        "bytes": 2096128
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 260,
+      "label": "Order items",
+      "summary": "The lines inside an order: which coffee, which grind, how many bags.",
+      "area": "sales",
+      "usedBy": [
+        {
+          "file": "src/checkout.ts",
+          "line": 155,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/orders.ts",
+          "line": 40,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "payments",
+      "schema": "public",
+      "name": "payments",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The payment id",
+          "foreignKey": null
+        },
+        {
+          "name": "order_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The order this pays for",
+          "foreignKey": {
+            "table": "orders",
+            "column": "id"
+          }
+        },
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Who was charged",
+          "foreignKey": {
+            "table": "customers",
+            "column": "id"
+          }
+        },
+        {
+          "name": "provider",
+          "type": "text",
+          "nullable": false,
+          "default": "'stripe'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Payment provider",
+          "foreignKey": null
+        },
+        {
+          "name": "status",
+          "type": "payment_status",
+          "nullable": false,
+          "default": "'pending'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "payment_status",
+          "comment": null,
+          "description": "pending, succeeded, failed or refunded",
+          "foreignKey": null
+        },
+        {
+          "name": "amount_cents",
+          "type": "integer",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Amount charged in cents",
+          "foreignKey": null
+        },
+        {
+          "name": "paid_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the money arrived",
+          "foreignKey": null
+        },
+        {
+          "name": "refunded_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it was refunded, if it was",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the payment was started",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "order_id"
+          ],
+          "refTable": "orders",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "customer_id"
+          ],
+          "refTable": "customers",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "order_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "payments_customer_idx",
+          "columns": [
+            "customer_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "payments_status_idx",
+          "columns": [
+            "status"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "payments_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 316
+        }
+      ],
+      "triggers": [
+        {
+          "name": "payments_audit",
+          "timing": "after",
+          "events": [
+            "insert",
+            "update"
+          ],
+          "function": "log_change"
+        }
+      ],
+      "definition": null,
+      "stats": {
+        "rows": 4690,
+        "bytes": 1105920
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 290,
+      "label": "Payments",
+      "summary": "The money side of an order: what was charged and when. One payment per order.",
+      "area": "sales",
+      "usedBy": [
+        {
+          "file": "supabase/functions/stripe-webhook/index.ts",
+          "line": 31,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "supabase/functions/stripe-webhook/index.ts",
+          "line": 58,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/checkout.ts",
+          "line": 170,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/billing.ts",
+          "line": 12,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": {
+        "change": "changed",
+        "note": "Added refunded_at so a refunded payment shows on the order.",
+        "columns": [
+          "refunded_at"
+        ]
+      }
+    },
+    {
+      "id": "shipments",
+      "schema": "public",
+      "name": "shipments",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The shipment id",
+          "foreignKey": null
+        },
+        {
+          "name": "order_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The order being shipped",
+          "foreignKey": {
+            "table": "orders",
+            "column": "id"
+          }
+        },
+        {
+          "name": "address_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Where this shipment goes",
+          "foreignKey": {
+            "table": "addresses",
+            "column": "id"
+          }
+        },
+        {
+          "name": "carrier",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Carrier name",
+          "foreignKey": null
+        },
+        {
+          "name": "tracking_code",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Code the customer can track",
+          "foreignKey": null
+        },
+        {
+          "name": "status",
+          "type": "shipment_status",
+          "nullable": false,
+          "default": "'label_created'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "shipment_status",
+          "comment": null,
+          "description": "label_created, in_transit, delivered or returned",
+          "foreignKey": null
+        },
+        {
+          "name": "shipped_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it left the roastery",
+          "foreignKey": null
+        },
+        {
+          "name": "delivered_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it arrived",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "order_id"
+          ],
+          "refTable": "orders",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "address_id"
+          ],
+          "refTable": "addresses",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "tracking_code"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "shipments_order_idx",
+          "columns": [
+            "order_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "shipments_address_idx",
+          "columns": [
+            "address_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "shipments_tracking_idx",
+          "columns": [
+            "tracking_code"
+          ],
+          "unique": true,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "shipments_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "order_id in (select id from orders where customer_id in (select id from customers where auth_user_id = auth.uid()))",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 356
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 4102,
+        "bytes": 917504
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 330,
+      "label": "Shipments",
+      "summary": "Getting the bags out of the door: carrier, tracking code and status.",
+      "area": "sales",
+      "usedBy": [
+        {
+          "file": "supabase/functions/on-order-placed/index.ts",
+          "line": 44,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/orders.ts",
+          "line": 66,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "customer_order_summary",
+      "schema": "public",
+      "name": "customer_order_summary",
+      "kind": "view",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The customer",
+          "foreignKey": null
+        },
+        {
+          "name": "full_name",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Name on the account",
+          "foreignKey": null
+        },
+        {
+          "name": "order_count",
+          "type": "bigint",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "How many orders they have placed",
+          "foreignKey": null
+        },
+        {
+          "name": "total_spent_cents",
+          "type": "bigint",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "All-time spend in cents",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [],
+      "foreignKeys": [],
+      "uniques": [],
+      "indexes": [],
+      "checks": [],
+      "rls": {
+        "enabled": false,
+        "forced": false
+      },
+      "policies": [],
+      "triggers": [],
+      "definition": "select c.id as customer_id, c.full_name, count(o.id) as order_count, coalesce(sum(o.total_cents), 0) as total_spent_cents from customers c left join orders o on o.customer_id = c.id group by c.id, c.full_name",
+      "dependsOn": [
+        "customers",
+        "orders"
+      ],
+      "stats": null,
+      "file": "supabase/migrations/001_init.sql",
+      "line": 370,
+      "label": "Order summary per customer",
+      "summary": "A saved question, not a table: each customer with their order count and total spent. Used by the account page.",
+      "area": "sales",
+      "usedBy": [
+        {
+          "file": "app/routes/account/page.tsx",
+          "line": 18,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "subscriptions",
+      "schema": "public",
+      "name": "subscriptions",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The subscription id",
+          "foreignKey": null
+        },
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Who holds the subscription",
+          "foreignKey": {
+            "table": "customers",
+            "column": "id"
+          }
+        },
+        {
+          "name": "plan_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Which plan",
+          "foreignKey": {
+            "table": "plans",
+            "column": "id"
+          }
+        },
+        {
+          "name": "status",
+          "type": "sub_status",
+          "nullable": false,
+          "default": "'active'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "sub_status",
+          "comment": null,
+          "description": "active, paused, past_due or canceled",
+          "foreignKey": null
+        },
+        {
+          "name": "started_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it started",
+          "foreignKey": null
+        },
+        {
+          "name": "next_charge_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the next payment is due",
+          "foreignKey": null
+        },
+        {
+          "name": "canceled_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it was canceled, if it was",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the row was created",
+          "foreignKey": null
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the row last changed",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "customer_id"
+          ],
+          "refTable": "customers",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "plan_id"
+          ],
+          "refTable": "plans",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "subscriptions_customer_idx",
+          "columns": [
+            "customer_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "subscriptions_plan_idx",
+          "columns": [
+            "plan_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "subscriptions_status_idx",
+          "columns": [
+            "status"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "subscriptions_next_charge_idx",
+          "columns": [
+            "next_charge_at"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "subscriptions_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "check": null,
+          "file": "supabase/migrations/002_subscriptions.sql",
+          "line": 40
+        },
+        {
+          "name": "subscriptions_update_own",
+          "command": "update",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "check": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "file": "supabase/migrations/002_subscriptions.sql",
+          "line": 41
+        }
+      ],
+      "triggers": [
+        {
+          "name": "subscriptions_touch",
+          "timing": "before",
+          "events": [
+            "update"
+          ],
+          "function": "touch_updated_at"
+        }
+      ],
+      "definition": null,
+      "stats": {
+        "rows": 812,
+        "bytes": 233472
+      },
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 10,
+      "label": "Subscriptions",
+      "summary": "A recurring plan for a customer: what they get and when the next charge is.",
+      "area": "subscriptions",
+      "usedBy": [
+        {
+          "file": "src/subscribe/subscribe.ts",
+          "line": 21,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "supabase/functions/renew-subscriptions/index.ts",
+          "line": 15,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "supabase/functions/renew-subscriptions/index.ts",
+          "line": 40,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/subscription.ts",
+          "line": 10,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/subscription.ts",
+          "line": 33,
+          "op": "write",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "subscription_items",
+      "schema": "public",
+      "name": "subscription_items",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The line id",
+          "foreignKey": null
+        },
+        {
+          "name": "subscription_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The subscription this belongs to",
+          "foreignKey": {
+            "table": "subscriptions",
+            "column": "id"
+          }
+        },
+        {
+          "name": "coffee_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Which coffee arrives",
+          "foreignKey": {
+            "table": "coffees",
+            "column": "id"
+          }
+        },
+        {
+          "name": "grind_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "How it is ground",
+          "foreignKey": {
+            "table": "grinds",
+            "column": "id"
+          }
+        },
+        {
+          "name": "quantity",
+          "type": "integer",
+          "nullable": false,
+          "default": "1",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Bags of this coffee each delivery",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "subscription_id"
+          ],
+          "refTable": "subscriptions",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "coffee_id"
+          ],
+          "refTable": "coffees",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "grind_id"
+          ],
+          "refTable": "grinds",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "subscription_items_subscription_idx",
+          "columns": [
+            "subscription_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "subscription_items_coffee_idx",
+          "columns": [
+            "coffee_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "subscription_items_grind_idx",
+          "columns": [
+            "grind_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "subscription_items_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "subscription_id in (select id from subscriptions where customer_id in (select id from customers where auth_user_id = auth.uid()))",
+          "check": null,
+          "file": "supabase/migrations/002_subscriptions.sql",
+          "line": 68
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 1930,
+        "bytes": 401408
+      },
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 50,
+      "label": "Subscription items",
+      "summary": "The standing order inside a subscription: which coffees arrive each time.",
+      "area": "subscriptions",
+      "usedBy": [
+        {
+          "file": "src/subscribe/subscribe.ts",
+          "line": 35,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "supabase/functions/renew-subscriptions/index.ts",
+          "line": 52,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "deliveries",
+      "schema": "public",
+      "name": "deliveries",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The delivery id",
+          "foreignKey": null
+        },
+        {
+          "name": "subscription_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The subscription this box belongs to",
+          "foreignKey": {
+            "table": "subscriptions",
+            "column": "id"
+          }
+        },
+        {
+          "name": "address_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Where the box goes",
+          "foreignKey": {
+            "table": "addresses",
+            "column": "id"
+          }
+        },
+        {
+          "name": "order_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The order created for this delivery",
+          "foreignKey": {
+            "table": "orders",
+            "column": "id"
+          }
+        },
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Copied here for reporting, no foreign key",
+          "foreignKey": null
+        },
+        {
+          "name": "scheduled_for",
+          "type": "date",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The day the box should arrive",
+          "foreignKey": null
+        },
+        {
+          "name": "status",
+          "type": "delivery_status",
+          "nullable": false,
+          "default": "'scheduled'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "delivery_status",
+          "comment": null,
+          "description": "scheduled, packed, shipped, delivered or failed",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the delivery was planned",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "subscription_id"
+          ],
+          "refTable": "subscriptions",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "address_id"
+          ],
+          "refTable": "addresses",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "order_id"
+          ],
+          "refTable": "orders",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "deliveries_subscription_idx",
+          "columns": [
+            "subscription_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "deliveries_order_idx",
+          "columns": [
+            "order_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "deliveries_scheduled_idx",
+          "columns": [
+            "scheduled_for"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "deliveries_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "subscription_id in (select id from subscriptions where customer_id in (select id from customers where auth_user_id = auth.uid()))",
+          "check": null,
+          "file": "supabase/migrations/002_subscriptions.sql",
+          "line": 102
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 3304,
+        "bytes": 794624
+      },
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 76,
+      "label": "Deliveries",
+      "summary": "Each scheduled box for a subscription, with its address, date and status.",
+      "area": "subscriptions",
+      "usedBy": [
+        {
+          "file": "supabase/functions/renew-subscriptions/index.ts",
+          "line": 60,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/subscription.ts",
+          "line": 48,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [
+        "fk-no-index:deliveries:address_id",
+        "missing-foreign-key:deliveries:customer_id"
+      ],
+      "recent": null
+    },
+    {
+      "id": "pauses",
+      "schema": "public",
+      "name": "pauses",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The pause id",
+          "foreignKey": null
+        },
+        {
+          "name": "subscription_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The subscription being paused",
+          "foreignKey": {
+            "table": "subscriptions",
+            "column": "id"
+          }
+        },
+        {
+          "name": "starts_on",
+          "type": "date",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "First day of the pause",
+          "foreignKey": null
+        },
+        {
+          "name": "ends_on",
+          "type": "date",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Last day of the pause",
+          "foreignKey": null
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Why the customer paused",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the pause was planned",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "subscription_id"
+          ],
+          "refTable": "subscriptions",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "pauses_subscription_idx",
+          "columns": [
+            "subscription_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [
+        {
+          "name": "pauses_dates_order",
+          "expression": "ends_on > starts_on"
+        }
+      ],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "pauses_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "subscription_id in (select id from subscriptions where customer_id in (select id from customers where auth_user_id = auth.uid()))",
+          "check": null,
+          "file": "supabase/migrations/003_refunds.sql",
+          "line": 58
+        },
+        {
+          "name": "pauses_write_own",
+          "command": "all",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "subscription_id in (select id from subscriptions where customer_id in (select id from customers where auth_user_id = auth.uid()))",
+          "check": "subscription_id in (select id from subscriptions where customer_id in (select id from customers where auth_user_id = auth.uid()))",
+          "file": "supabase/migrations/003_refunds.sql",
+          "line": 59
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": null,
+      "file": "supabase/migrations/003_refunds.sql",
+      "line": 40,
+      "label": "Subscription pauses",
+      "summary": "A planned break in a subscription, with a start and end date. New, not wired up in the app yet.",
+      "area": "subscriptions",
+      "usedBy": [],
+      "health": [
+        "unused-table:pauses:"
+      ],
+      "recent": {
+        "change": "new",
+        "note": "New table for planned pauses.",
+        "columns": [
+          "id",
+          "subscription_id",
+          "starts_on",
+          "ends_on",
+          "reason"
+        ]
+      }
+    },
+    {
+      "id": "roast_batches",
+      "schema": "public",
+      "name": "roast_batches",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The batch id",
+          "foreignKey": null
+        },
+        {
+          "name": "coffee_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Which coffee was roasted",
+          "foreignKey": {
+            "table": "coffees",
+            "column": "id"
+          }
+        },
+        {
+          "name": "batch_code",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": true,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Code printed on the bag",
+          "foreignKey": null
+        },
+        {
+          "name": "roasted_on",
+          "type": "date",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Roast day",
+          "foreignKey": null
+        },
+        {
+          "name": "kilograms",
+          "type": "numeric",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "How much was roasted",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the batch was logged",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "coffee_id"
+          ],
+          "refTable": "coffees",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [
+        {
+          "name": null,
+          "columns": [
+            "batch_code"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "roast_batches_coffee_idx",
+          "columns": [
+            "coffee_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "roast_batches_read_staff",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "true",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 408
+        }
+      ],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 356,
+        "bytes": 81920
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 390,
+      "label": "Roast batches",
+      "summary": "Each roast the roastery runs, linked to the coffee it was for.",
+      "area": "ops",
+      "usedBy": [
+        {
+          "file": "supabase/functions/label-print/index.ts",
+          "line": 12,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/roastery/batches.ts",
+          "line": 8,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "src/roastery/batches.ts",
+          "line": 29,
+          "op": "write",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "refunds",
+      "schema": "public",
+      "name": "refunds",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The refund id",
+          "foreignKey": null
+        },
+        {
+          "name": "payment_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The payment being refunded",
+          "foreignKey": {
+            "table": "payments",
+            "column": "id"
+          }
+        },
+        {
+          "name": "amount_cents",
+          "type": "integer",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Amount given back in cents",
+          "foreignKey": null
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Why the customer asked",
+          "foreignKey": null
+        },
+        {
+          "name": "status",
+          "type": "refund_status",
+          "nullable": false,
+          "default": "'requested'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "refund_status",
+          "comment": null,
+          "description": "requested, approved, done or declined",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When the request came in",
+          "foreignKey": null
+        },
+        {
+          "name": "processed_at",
+          "type": "timestamptz",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When staff handled it",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "payment_id"
+          ],
+          "refTable": "payments",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "refunds_payment_idx",
+          "columns": [
+            "payment_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [
+        {
+          "name": "refunds_amount_pos",
+          "expression": "amount_cents > 0"
+        }
+      ],
+      "rls": {
+        "enabled": false,
+        "forced": false
+      },
+      "policies": [],
+      "triggers": [],
+      "definition": null,
+      "stats": null,
+      "file": "supabase/migrations/003_refunds.sql",
+      "line": 4,
+      "label": "Refunds",
+      "summary": "Money given back to a customer, tied to the original payment. New this week.",
+      "area": "ops",
+      "usedBy": [
+        {
+          "file": "src/account/billing.ts",
+          "line": 40,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "supabase/functions/process-refunds/index.ts",
+          "line": 18,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "supabase/functions/process-refunds/index.ts",
+          "line": 33,
+          "op": "write",
+          "how": "supabase"
+        }
+      ],
+      "health": [
+        "rls-off:refunds:"
+      ],
+      "recent": {
+        "change": "new",
+        "note": "New table for refund requests, linked to the original payment.",
+        "columns": [
+          "id",
+          "payment_id",
+          "amount_cents",
+          "reason",
+          "status"
+        ]
+      }
+    },
+    {
+      "id": "support_tickets",
+      "schema": "public",
+      "name": "support_tickets",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The ticket id",
+          "foreignKey": null
+        },
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Who wrote in",
+          "foreignKey": {
+            "table": "customers",
+            "column": "id"
+          }
+        },
+        {
+          "name": "order_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The order it is about, when it is",
+          "foreignKey": {
+            "table": "orders",
+            "column": "id"
+          }
+        },
+        {
+          "name": "assigned_to",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Staff member handling it",
+          "foreignKey": {
+            "table": "auth.users",
+            "column": "id"
+          }
+        },
+        {
+          "name": "subject",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Short subject line",
+          "foreignKey": null
+        },
+        {
+          "name": "status",
+          "type": "ticket_status",
+          "nullable": false,
+          "default": "'open'",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": "ticket_status",
+          "comment": null,
+          "description": "open, in_progress, resolved or closed",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it was sent",
+          "foreignKey": null
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it last changed",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "name": null,
+          "columns": [
+            "customer_id"
+          ],
+          "refTable": "customers",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "order_id"
+          ],
+          "refTable": "orders",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": null
+        },
+        {
+          "name": null,
+          "columns": [
+            "assigned_to"
+          ],
+          "refTable": "auth.users",
+          "refColumns": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": null
+        }
+      ],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "support_tickets_customer_idx",
+          "columns": [
+            "customer_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "support_tickets_order_idx",
+          "columns": [
+            "order_id"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "support_tickets_status_idx",
+          "columns": [
+            "status"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        },
+        {
+          "name": "support_tickets_assigned_idx",
+          "columns": [
+            "assigned_to"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [
+        {
+          "name": "support_tickets_read_own",
+          "command": "select",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "customer_id in (select id from customers where auth_user_id = auth.uid()) or auth.uid() = assigned_to",
+          "check": null,
+          "file": "supabase/migrations/001_init.sql",
+          "line": 448
+        },
+        {
+          "name": "support_tickets_insert_own",
+          "command": "insert",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": null,
+          "check": "customer_id in (select id from customers where auth_user_id = auth.uid())",
+          "file": "supabase/migrations/001_init.sql",
+          "line": 449
+        },
+        {
+          "name": "support_tickets_update_staff",
+          "command": "update",
+          "permissive": true,
+          "roles": [
+            "authenticated"
+          ],
+          "using": "auth.uid() = assigned_to",
+          "check": null,
+          "file": "supabase/migrations/002_subscriptions.sql",
+          "line": 12
+        }
+      ],
+      "triggers": [
+        {
+          "name": "support_tickets_touch",
+          "timing": "before",
+          "events": [
+            "update"
+          ],
+          "function": "touch_updated_at"
+        }
+      ],
+      "definition": null,
+      "stats": {
+        "rows": 287,
+        "bytes": 73728
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 420,
+      "label": "Support tickets",
+      "summary": "Questions and problems customers send in, optionally about one order.",
+      "area": "ops",
+      "usedBy": [
+        {
+          "file": "src/support/tickets.ts",
+          "line": 11,
+          "op": "write",
+          "how": "supabase"
+        },
+        {
+          "file": "src/account/support.ts",
+          "line": 19,
+          "op": "read",
+          "how": "supabase"
+        },
+        {
+          "file": "app/routes/account/support.tsx",
+          "line": 27,
+          "op": "read",
+          "how": "supabase"
+        }
+      ],
+      "health": [],
+      "recent": null
+    },
+    {
+      "id": "audit_log",
+      "schema": "public",
+      "name": "audit_log",
+      "kind": "table",
+      "external": false,
+      "comment": null,
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()",
+          "primaryKey": true,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "The entry id",
+          "foreignKey": null
+        },
+        {
+          "name": "actor_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Who did it, when known",
+          "foreignKey": null
+        },
+        {
+          "name": "action",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "What happened, for example payment_updated",
+          "foreignKey": null
+        },
+        {
+          "name": "table_name",
+          "type": "text",
+          "nullable": false,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Which table changed",
+          "foreignKey": null
+        },
+        {
+          "name": "row_id",
+          "type": "uuid",
+          "nullable": true,
+          "default": null,
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "Which row changed",
+          "foreignKey": null
+        },
+        {
+          "name": "created_at",
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()",
+          "primaryKey": false,
+          "unique": false,
+          "generated": false,
+          "enum": null,
+          "comment": null,
+          "description": "When it happened",
+          "foreignKey": null
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [],
+      "uniques": [],
+      "indexes": [
+        {
+          "name": "audit_log_created_idx",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false,
+          "where": null,
+          "method": null
+        }
+      ],
+      "checks": [],
+      "rls": {
+        "enabled": true,
+        "forced": false
+      },
+      "policies": [],
+      "triggers": [],
+      "definition": null,
+      "stats": {
+        "rows": 9120,
+        "bytes": 1593344
+      },
+      "file": "supabase/migrations/001_init.sql",
+      "line": 460,
+      "label": "Audit log",
+      "summary": "A record of important changes, written by the database itself through a trigger.",
+      "area": "ops",
+      "usedBy": [],
+      "health": [
+        "rls-no-policy:audit_log:"
+      ],
+      "recent": null
+    }
+  ],
+  "relations": [
+    {
+      "id": "customers.auth_user_id",
+      "from": "customers",
+      "fromColumns": [
+        "auth_user_id"
+      ],
+      "to": "auth.users",
+      "toColumns": [
+        "id"
+      ],
+      "label": "signs in with",
+      "kind": "one-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "addresses.customer_id",
+      "from": "addresses",
+      "fromColumns": [
+        "customer_id"
+      ],
+      "to": "customers",
+      "toColumns": [
+        "id"
+      ],
+      "label": "belongs to",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "tastes.customer_id",
+      "from": "tastes",
+      "fromColumns": [
+        "customer_id"
+      ],
+      "to": "customers",
+      "toColumns": [
+        "id"
+      ],
+      "label": "describes the taste of",
+      "kind": "one-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "tastes.favorite_coffee_id",
+      "from": "tastes",
+      "fromColumns": [
+        "favorite_coffee_id"
+      ],
+      "to": "coffees",
+      "toColumns": [
+        "id"
+      ],
+      "label": "favourites",
+      "kind": "many-to-one",
+      "optional": true,
+      "onDelete": "set null",
+      "inferred": false
+    },
+    {
+      "id": "orders.customer_id",
+      "from": "orders",
+      "fromColumns": [
+        "customer_id"
+      ],
+      "to": "customers",
+      "toColumns": [
+        "id"
+      ],
+      "label": "placed by",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "orders.subscription_id",
+      "from": "orders",
+      "fromColumns": [
+        "subscription_id"
+      ],
+      "to": "subscriptions",
+      "toColumns": [
+        "id"
+      ],
+      "label": "renews",
+      "kind": "many-to-one",
+      "optional": true,
+      "onDelete": "set null",
+      "inferred": false
+    },
+    {
+      "id": "orders.shipping_address_id",
+      "from": "orders",
+      "fromColumns": [
+        "shipping_address_id"
+      ],
+      "to": "addresses",
+      "toColumns": [
+        "id"
+      ],
+      "label": "ships to",
+      "kind": "many-to-one",
+      "optional": true,
+      "onDelete": "set null",
+      "inferred": false
+    },
+    {
+      "id": "order_items.order_id",
+      "from": "order_items",
+      "fromColumns": [
+        "order_id"
+      ],
+      "to": "orders",
+      "toColumns": [
+        "id"
+      ],
+      "label": "line of",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "order_items.coffee_id",
+      "from": "order_items",
+      "fromColumns": [
+        "coffee_id"
+      ],
+      "to": "coffees",
+      "toColumns": [
+        "id"
+      ],
+      "label": "is a bag of",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "order_items.grind_id",
+      "from": "order_items",
+      "fromColumns": [
+        "grind_id"
+      ],
+      "to": "grinds",
+      "toColumns": [
+        "id"
+      ],
+      "label": "ground as",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "payments.order_id",
+      "from": "payments",
+      "fromColumns": [
+        "order_id"
+      ],
+      "to": "orders",
+      "toColumns": [
+        "id"
+      ],
+      "label": "pays for",
+      "kind": "one-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "payments.customer_id",
+      "from": "payments",
+      "fromColumns": [
+        "customer_id"
+      ],
+      "to": "customers",
+      "toColumns": [
+        "id"
+      ],
+      "label": "charged to",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "shipments.order_id",
+      "from": "shipments",
+      "fromColumns": [
+        "order_id"
+      ],
+      "to": "orders",
+      "toColumns": [
+        "id"
+      ],
+      "label": "ships",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "shipments.address_id",
+      "from": "shipments",
+      "fromColumns": [
+        "address_id"
+      ],
+      "to": "addresses",
+      "toColumns": [
+        "id"
+      ],
+      "label": "goes to",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "subscriptions.customer_id",
+      "from": "subscriptions",
+      "fromColumns": [
+        "customer_id"
+      ],
+      "to": "customers",
+      "toColumns": [
+        "id"
+      ],
+      "label": "held by",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "subscriptions.plan_id",
+      "from": "subscriptions",
+      "fromColumns": [
+        "plan_id"
+      ],
+      "to": "plans",
+      "toColumns": [
+        "id"
+      ],
+      "label": "on the plan",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "subscription_items.subscription_id",
+      "from": "subscription_items",
+      "fromColumns": [
+        "subscription_id"
+      ],
+      "to": "subscriptions",
+      "toColumns": [
+        "id"
+      ],
+      "label": "part of",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "subscription_items.coffee_id",
+      "from": "subscription_items",
+      "fromColumns": [
+        "coffee_id"
+      ],
+      "to": "coffees",
+      "toColumns": [
+        "id"
+      ],
+      "label": "sends",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "subscription_items.grind_id",
+      "from": "subscription_items",
+      "fromColumns": [
+        "grind_id"
+      ],
+      "to": "grinds",
+      "toColumns": [
+        "id"
+      ],
+      "label": "ground as",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "deliveries.subscription_id",
+      "from": "deliveries",
+      "fromColumns": [
+        "subscription_id"
+      ],
+      "to": "subscriptions",
+      "toColumns": [
+        "id"
+      ],
+      "label": "fulfils",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "deliveries.address_id",
+      "from": "deliveries",
+      "fromColumns": [
+        "address_id"
+      ],
+      "to": "addresses",
+      "toColumns": [
+        "id"
+      ],
+      "label": "delivered to",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "deliveries.order_id",
+      "from": "deliveries",
+      "fromColumns": [
+        "order_id"
+      ],
+      "to": "orders",
+      "toColumns": [
+        "id"
+      ],
+      "label": "becomes",
+      "kind": "many-to-one",
+      "optional": true,
+      "onDelete": "set null",
+      "inferred": false
+    },
+    {
+      "id": "pauses.subscription_id",
+      "from": "pauses",
+      "fromColumns": [
+        "subscription_id"
+      ],
+      "to": "subscriptions",
+      "toColumns": [
+        "id"
+      ],
+      "label": "pauses",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "roast_batches.coffee_id",
+      "from": "roast_batches",
+      "fromColumns": [
+        "coffee_id"
+      ],
+      "to": "coffees",
+      "toColumns": [
+        "id"
+      ],
+      "label": "roasts",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "refunds.payment_id",
+      "from": "refunds",
+      "fromColumns": [
+        "payment_id"
+      ],
+      "to": "payments",
+      "toColumns": [
+        "id"
+      ],
+      "label": "refunds",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "restrict",
+      "inferred": false
+    },
+    {
+      "id": "support_tickets.customer_id",
+      "from": "support_tickets",
+      "fromColumns": [
+        "customer_id"
+      ],
+      "to": "customers",
+      "toColumns": [
+        "id"
+      ],
+      "label": "raised by",
+      "kind": "many-to-one",
+      "optional": false,
+      "onDelete": "cascade",
+      "inferred": false
+    },
+    {
+      "id": "support_tickets.order_id",
+      "from": "support_tickets",
+      "fromColumns": [
+        "order_id"
+      ],
+      "to": "orders",
+      "toColumns": [
+        "id"
+      ],
+      "label": "about",
+      "kind": "many-to-one",
+      "optional": true,
+      "onDelete": "set null",
+      "inferred": false
+    },
+    {
+      "id": "support_tickets.assigned_to",
+      "from": "support_tickets",
+      "fromColumns": [
+        "assigned_to"
+      ],
+      "to": "auth.users",
+      "toColumns": [
+        "id"
+      ],
+      "label": "handled by",
+      "kind": "many-to-one",
+      "optional": true,
+      "onDelete": "set null",
+      "inferred": false
+    },
+    {
+      "id": "deliveries.customer_id",
+      "from": "deliveries",
+      "fromColumns": [
+        "customer_id"
+      ],
+      "to": "customers",
+      "toColumns": [
+        "id"
+      ],
+      "label": "belongs to",
+      "kind": "many-to-one",
+      "optional": true,
+      "onDelete": null,
+      "inferred": true
+    },
+    {
+      "id": "customer_order_summary.customers",
+      "from": "customer_order_summary",
+      "fromColumns": [],
+      "to": "customers",
+      "toColumns": [],
+      "label": "reads",
+      "kind": "reads",
+      "optional": false,
+      "onDelete": null,
+      "inferred": false
+    },
+    {
+      "id": "customer_order_summary.orders",
+      "from": "customer_order_summary",
+      "fromColumns": [],
+      "to": "orders",
+      "toColumns": [],
+      "label": "reads",
+      "kind": "reads",
+      "optional": false,
+      "onDelete": null,
+      "inferred": false
+    }
+  ],
+  "enums": [
+    {
+      "id": "order_status",
+      "name": "order_status",
+      "values": [
+        "pending",
+        "paid",
+        "packing",
+        "shipped",
+        "delivered",
+        "cancelled"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 40
+    },
+    {
+      "id": "payment_status",
+      "name": "payment_status",
+      "values": [
+        "pending",
+        "succeeded",
+        "failed",
+        "refunded"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 41
+    },
+    {
+      "id": "shipment_status",
+      "name": "shipment_status",
+      "values": [
+        "label_created",
+        "in_transit",
+        "delivered",
+        "returned"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 42
+    },
+    {
+      "id": "sub_status",
+      "name": "sub_status",
+      "values": [
+        "active",
+        "paused",
+        "past_due",
+        "canceled"
+      ],
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 4
+    },
+    {
+      "id": "delivery_status",
+      "name": "delivery_status",
+      "values": [
+        "scheduled",
+        "packed",
+        "shipped",
+        "delivered",
+        "failed"
+      ],
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 5
+    },
+    {
+      "id": "ticket_status",
+      "name": "ticket_status",
+      "values": [
+        "open",
+        "in_progress",
+        "resolved",
+        "closed"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 43
+    },
+    {
+      "id": "refund_status",
+      "name": "refund_status",
+      "values": [
+        "requested",
+        "approved",
+        "done",
+        "declined"
+      ],
+      "file": "supabase/migrations/003_refunds.sql",
+      "line": 6
+    },
+    {
+      "id": "roast_level",
+      "name": "roast_level",
+      "values": [
+        "light",
+        "medium",
+        "dark"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 44
+    },
+    {
+      "id": "plan_interval",
+      "name": "plan_interval",
+      "values": [
+        "weekly",
+        "biweekly",
+        "monthly"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 45
+    }
+  ],
+  "functions": [
+    {
+      "id": "touch_updated_at",
+      "name": "touch_updated_at",
+      "language": "plpgsql",
+      "securityDefiner": false,
+      "searchPathSet": false,
+      "returns": "trigger",
+      "tables": [
+        "customers",
+        "orders",
+        "subscriptions",
+        "support_tickets"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 480
+    },
+    {
+      "id": "log_change",
+      "name": "log_change",
+      "language": "plpgsql",
+      "securityDefiner": true,
+      "searchPathSet": true,
+      "returns": "trigger",
+      "tables": [
+        "audit_log"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 495
+    },
+    {
+      "id": "handle_new_user",
+      "name": "handle_new_user",
+      "language": "plpgsql",
+      "securityDefiner": true,
+      "searchPathSet": true,
+      "returns": "trigger",
+      "tables": [
+        "customers"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 510
+    }
+  ],
+  "journeys": [
+    {
+      "id": "checkout",
+      "name": "Someone buys coffee",
+      "summary": "From clicking buy to the bag on the doorstep.",
+      "steps": [
+        {
+          "table": "orders",
+          "title": "The order is created",
+          "note": "Checkout writes one order with the total and the shipping address.",
+          "action": "write"
+        },
+        {
+          "table": "order_items",
+          "title": "Each bag becomes a line",
+          "note": "Every coffee and grind in the basket is stored as an order item.",
+          "action": "write"
+        },
+        {
+          "table": "payments",
+          "title": "The card is charged",
+          "note": "Stripe confirms the payment and the webhook marks it as paid.",
+          "action": "write"
+        },
+        {
+          "table": "shipments",
+          "title": "The roastery packs it",
+          "note": "A shipment is created with the address and a tracking code.",
+          "action": "write"
+        },
+        {
+          "table": "support_tickets",
+          "title": "Help if something goes wrong",
+          "note": "Any question about the order becomes a support ticket.",
+          "action": "read"
+        }
+      ]
+    },
+    {
+      "id": "renewal",
+      "name": "A subscription renews",
+      "summary": "Every week or month the next box is prepared on its own.",
+      "steps": [
+        {
+          "table": "subscriptions",
+          "title": "The plan comes due",
+          "note": "The renew function finds subscriptions whose next charge is today.",
+          "action": "read"
+        },
+        {
+          "table": "subscription_items",
+          "title": "The standing order is read",
+          "note": "Which coffees and grinds this customer gets each time.",
+          "action": "read"
+        },
+        {
+          "table": "orders",
+          "title": "An order is created",
+          "note": "The renewal writes an order linked to the subscription.",
+          "action": "write"
+        },
+        {
+          "table": "deliveries",
+          "title": "A delivery is scheduled",
+          "note": "The box gets a delivery date and the saved address.",
+          "action": "write"
+        },
+        {
+          "table": "payments",
+          "title": "The saved card is charged",
+          "note": "The payment is taken and linked to the new order.",
+          "action": "write"
+        }
+      ]
+    }
+  ],
+  "tour": [
+    {
+      "table": "customers",
+      "title": "Start with the people",
+      "note": "Every customer has one row here. Sign-in account, email and phone live together."
+    },
+    {
+      "table": "orders",
+      "title": "Orders are the heart",
+      "note": "One row per checkout. The status word tells you where the order is."
+    },
+    {
+      "table": "order_items",
+      "title": "What is inside an order",
+      "note": "Each line is one coffee, one grind and a number of bags."
+    },
+    {
+      "table": "payments",
+      "title": "Follow the money",
+      "note": "Every order has one payment. Refunds point back at it."
+    },
+    {
+      "table": "customer_order_summary",
+      "title": "A view, not a table",
+      "note": "This one is a saved question the database answers. Dashed outline, dotted lines."
+    }
+  ],
+  "health": [
+    {
+      "id": "rls-off:refunds:",
+      "check": "rls-off",
+      "severity": "high",
+      "title": "Anyone can read and change refunds",
+      "detail": "Row level security is off on Refunds. Anyone holding the public key can read every refund and change them.",
+      "table": "refunds",
+      "columns": [],
+      "file": "supabase/migrations/003_refunds.sql",
+      "line": 4,
+      "fix": "In supabase/migrations/003_refunds.sql the table public.refunds (line 4) was created without row level security. Please create a NEW migration that enables RLS on public.refunds and adds policies so a customer can only select their own refunds (through payments, orders and customers) and only staff can update or delete them. Do not edit the existing migration file."
+    },
+    {
+      "id": "policy-open-write:addresses:",
+      "check": "policy-open-write",
+      "severity": "high",
+      "title": "Anyone can delete any address",
+      "detail": "The delete policy on Addresses allows the public role with the condition true. Any visitor could delete saved addresses.",
+      "table": "addresses",
+      "columns": [],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 90,
+      "fix": "In supabase/migrations/001_init.sql line 90 the policy addresses_delete_all on public.addresses allows deletes for the public role with using (true). Please create a NEW migration that drops this policy and adds a delete policy restricted to the owner (customer_id in (select id from customers where auth_user_id = auth.uid())). Do not edit the existing migration file."
+    },
+    {
+      "id": "policy-open-read:customers:email,phone",
+      "check": "policy-open-read",
+      "severity": "medium",
+      "title": "Anyone can read customer emails and phone numbers",
+      "detail": "A select policy for the anon role allows reading all rows of Customers, which holds email and phone.",
+      "table": "customers",
+      "columns": [
+        "email",
+        "phone"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 33,
+      "fix": "In supabase/migrations/001_init.sql line 33 the policy customers_public_read on public.customers allows the anon role to select every row, and the table holds email and phone. Please create a NEW migration that drops this policy and keeps only the per-customer read policy. Do not edit the existing migration file."
+    },
+    {
+      "id": "money-float:coffees:sample_price",
+      "check": "money-float",
+      "severity": "medium",
+      "title": "A price is stored as a float",
+      "detail": "sample_price on Coffees is a real number. Float money rounds badly. Store cents as an integer like the other prices.",
+      "table": "coffees",
+      "columns": [
+        "sample_price"
+      ],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 145,
+      "fix": "In supabase/migrations/001_init.sql line 145 the column public.coffees.sample_price is of type real. Please create a NEW migration that adds an integer column sample_price_cents, copies the values over multiplied by 100 and rounded, then drops the old column and updates the code that reads it. Do not edit the existing migration file."
+    },
+    {
+      "id": "fk-no-index:deliveries:address_id",
+      "check": "fk-no-index",
+      "severity": "medium",
+      "title": "Looking up deliveries by address is slow",
+      "detail": "address_id on Deliveries has a foreign key but no index. Joins and deletes on Addresses scan the whole table.",
+      "table": "deliveries",
+      "columns": [
+        "address_id"
+      ],
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 80,
+      "fix": "In supabase/migrations/002_subscriptions.sql the foreign key public.deliveries.address_id (line 80) has no index covering it. Please create a NEW migration that adds an index on public.deliveries (address_id). Do not edit the existing migration file."
+    },
+    {
+      "id": "rls-no-policy:audit_log:",
+      "check": "rls-no-policy",
+      "severity": "low",
+      "title": "Nobody can read the audit log through the API",
+      "detail": "Row level security is on for Audit log but there is no policy. Only the server can write to it, which may be exactly what you want.",
+      "table": "audit_log",
+      "columns": [],
+      "file": "supabase/migrations/001_init.sql",
+      "line": 460,
+      "fix": "Public.audit_log (supabase/migrations/001_init.sql line 460) has row level security enabled but no policy, so the API cannot read it. If that is intended, no change is needed. Otherwise please create a NEW migration adding a read policy for staff. Do not edit the existing migration file."
+    },
+    {
+      "id": "unused-table:pauses:",
+      "check": "unused-table",
+      "severity": "low",
+      "title": "Nothing in the code uses pauses yet",
+      "detail": "No code file reads or writes Subscription pauses and no other table points at it. It may be new, or leftover.",
+      "table": "pauses",
+      "columns": [],
+      "file": "supabase/migrations/003_refunds.sql",
+      "line": 40,
+      "fix": "The table public.pauses (supabase/migrations/003_refunds.sql line 40) is not read or written by any code file and no other table references it. Please confirm whether it is still needed. If not, create a NEW migration that drops it. Do not edit the existing migration file."
+    },
+    {
+      "id": "missing-foreign-key:deliveries:customer_id",
+      "check": "missing-foreign-key",
+      "severity": "low",
+      "title": "deliveries.customer_id looks like a link but has no foreign key",
+      "detail": "The column has the same type as the id of Customers but no foreign key is declared, so the database cannot keep it consistent.",
+      "table": "deliveries",
+      "columns": [
+        "customer_id"
+      ],
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 84,
+      "fix": "In supabase/migrations/002_subscriptions.sql line 84 the column public.deliveries.customer_id matches public.customers.id but has no foreign key. Please create a NEW migration that adds the foreign key (or removes the column if it is only a reporting copy). Do not edit the existing migration file."
+    }
+  ],
+  "checks": [
+    {
+      "id": "rls-off",
+      "name": "Row level security is on where it should be",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "policy-open-write",
+      "name": "Write policies are not open to everyone",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "policy-open-read",
+      "name": "Read policies protect personal columns",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "rls-no-policy",
+      "name": "Tables with row security have a policy",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "plain-password",
+      "name": "No plain text passwords",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "plain-secret",
+      "name": "No API keys or card numbers in columns",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "definer-view",
+      "name": "Views respect row security",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "definer-function",
+      "name": "Functions set a safe search path",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "no-primary-key",
+      "name": "Every table has a primary key",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "fk-no-index",
+      "name": "Foreign keys have an index",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "unused-index",
+      "name": "No duplicate indexes",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "money-float",
+      "name": "Money is stored as integer cents",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "missing-foreign-key",
+      "name": "Likely links have a foreign key",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "time-no-zone",
+      "name": "Timestamps keep their time zone",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "unused-table",
+      "name": "Every table is used by the code",
+      "ran": true,
+      "found": 1,
+      "note": null
+    },
+    {
+      "id": "fk-type-mismatch",
+      "name": "Linked columns have the same type",
+      "ran": true,
+      "found": 0,
+      "note": null
+    },
+    {
+      "id": "wide-table",
+      "name": "Tables stay narrow",
+      "ran": true,
+      "found": 0,
+      "note": null
+    }
+  ],
+  "drift": [
+    {
+      "id": "column-missing-in-db:payments:refunded_at",
+      "kind": "column-missing-in-db",
+      "table": "payments",
+      "column": "refunded_at",
+      "title": "refunded_at is missing in the real database",
+      "detail": "The code has this column on Payments but the live database does not. The newest migration may not have run there yet."
+    },
+    {
+      "id": "rls-differs:support_tickets:",
+      "kind": "rls-differs",
+      "table": "support_tickets",
+      "column": null,
+      "title": "A policy on support tickets is missing in the real database",
+      "detail": "The code gives staff a update policy on Support tickets, but the live database does not have it yet."
+    }
+  ],
+  "recent": {
+    "tasks": [
+      {
+        "title": "Refunds, start to finish",
+        "request": "Customers should be able to ask for a refund from their account page, and staff should see all requests in one place.",
+        "summary": "Added a Refunds table linked to Payments, a refunded_at marker on Payments, and the list on the account page.",
+        "items": [
+          {
+            "table": "refunds",
+            "change": "new",
+            "note": "New table for refund requests, linked to the original payment.",
+            "columns": [
+              "id",
+              "payment_id",
+              "amount_cents",
+              "reason",
+              "status"
+            ]
+          },
+          {
+            "table": "payments",
+            "change": "changed",
+            "note": "Added refunded_at so a refunded payment shows on the order.",
+            "columns": [
+              "refunded_at"
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Pause a subscription",
+        "request": "Customers should be able to pause their subscription for a holiday without cancelling it.",
+        "summary": "Added a Subscription pauses table with start and end dates and a reason. The app does not read it yet.",
+        "items": [
+          {
+            "table": "pauses",
+            "change": "new",
+            "note": "New table for planned pauses.",
+            "columns": [
+              "id",
+              "subscription_id",
+              "starts_on",
+              "ends_on",
+              "reason"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "changes": [
+    {
+      "table": "refunds",
+      "change": "new",
+      "details": [
+        "Created table refunds"
+      ]
+    },
+    {
+      "table": "payments",
+      "change": "changed",
+      "details": [
+        "Added column refunded_at"
+      ]
+    },
+    {
+      "table": "pauses",
+      "change": "new",
+      "details": [
+        "Created table pauses"
+      ]
+    }
+  ],
+  "warnings": [
+    {
+      "file": "supabase/migrations/002_subscriptions.sql",
+      "line": 12,
+      "message": "Could not read the comment on deliveries.status, skipped it."
+    }
+  ],
+  "coverage": {
+    "tables": {
+      "described": 20,
+      "total": 20
+    },
+    "columns": {
+      "described": 135,
+      "total": 135
+    }
+  }
+}
