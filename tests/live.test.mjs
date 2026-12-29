@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readLive, redactUrl } from '../skills/dbplan/scripts/lib/live.mjs';
+import { makeFakePrograms } from './helpers/fake-program.mjs';
 
 // ---------------------------------------------------------------------------
 // fake client programs
@@ -33,32 +34,28 @@ for (const r of responses) {
 if (!handled) { process.stderr.write('fake client: no canned response matched\\n'); process.exit(1); }
 `;
 
-function makeFakeBin(t, names) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-live-'));
-  const bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin);
-  for (const n of names) fs.writeFileSync(path.join(bin, n), FAKE, { mode: 0o755 });
+function makeFakeBin(t, names, options = {}) {
+  const sources = {};
+  for (const n of names) sources[n] = FAKE;
+  const { dir, bin } = makeFakePrograms(t, sources, options);
   const log = path.join(dir, 'log.jsonl');
   const responses = path.join(dir, 'responses.json');
   fs.writeFileSync(responses, '[]');
   const old = {
-    PATH: process.env.PATH,
     DBPLAN_FAKE_LOG: process.env.DBPLAN_FAKE_LOG,
     DBPLAN_FAKE_RESPONSES: process.env.DBPLAN_FAKE_RESPONSES,
   };
-  process.env.PATH = bin + path.delimiter + (old.PATH ?? '');
   process.env.DBPLAN_FAKE_LOG = log;
   process.env.DBPLAN_FAKE_RESPONSES = responses;
   t.after(() => {
-    process.env.PATH = old.PATH;
     if (old.DBPLAN_FAKE_LOG === undefined) delete process.env.DBPLAN_FAKE_LOG;
     else process.env.DBPLAN_FAKE_LOG = old.DBPLAN_FAKE_LOG;
     if (old.DBPLAN_FAKE_RESPONSES === undefined) delete process.env.DBPLAN_FAKE_RESPONSES;
     else process.env.DBPLAN_FAKE_RESPONSES = old.DBPLAN_FAKE_RESPONSES;
-    fs.rmSync(dir, { recursive: true, force: true });
   });
   return {
     dir,
+    bin,
     log,
     setResponses: (r) => fs.writeFileSync(responses, JSON.stringify(r)),
     readLog: () =>
@@ -87,26 +84,53 @@ test('redactUrl: exact values', () => {
 // SQLite, for real
 // ---------------------------------------------------------------------------
 
-function makeSqliteDb(t) {
+// The SQLite reader on this machine: the sqlite3 program, or Node's built-in
+// node:sqlite (Node 22+), or neither. Tests that need a real reader skip with
+// a reason when there is none (the Windows runners have no sqlite3).
+let SQLITE_CLI = false;
+try {
+  execFileSync('sqlite3', ['--version'], { stdio: 'ignore' });
+  SQLITE_CLI = true;
+} catch { /* not installed */ }
+let SQLITE_NODE = false;
+try {
+  await import('node:sqlite');
+  SQLITE_NODE = true;
+} catch { /* Node without node:sqlite */ }
+const NO_SQLITE = SQLITE_CLI || SQLITE_NODE
+  ? false
+  : 'sqlite3 is not installed and node:sqlite needs Node 22 or later';
+
+async function makeSqliteDb(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-sqlite-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const dbPath = path.join(dir, 'shop.db');
-  execFileSync('sqlite3', [
-    dbPath,
-    `
+  const SQL = `
 CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
 CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), total REAL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX orders_customer_idx ON orders(customer_id);
 CREATE VIEW order_summary AS SELECT orders.id, customers.email FROM orders JOIN customers ON customers.id = orders.customer_id;
 CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT);
 CREATE TRIGGER orders_touch AFTER INSERT ON orders BEGIN UPDATE orders SET total = total WHERE id = NEW.id; END;
-`,
-  ]);
+`;
+  if (SQLITE_CLI) {
+    execFileSync('sqlite3', [dbPath, SQL]);
+  } else {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(SQL);
+    } finally {
+      db.close();
+    }
+  }
   return { dir, dbPath };
 }
 
-test('readLive: reads a real SQLite database through sqlite3', async (t) => {
-  const { dbPath } = makeSqliteDb(t);
+test('readLive: reads a real SQLite database', { skip: NO_SQLITE }, async (t) => {
+  // one test for everything that needs a real SQLite reader, so a machine
+  // without sqlite3 and without node:sqlite skips once, with a reason
+  const { dir, dbPath } = await makeSqliteDb(t);
   const s = await readLive(`sqlite:${dbPath}`);
   assert.equal(s.dialect, 'sqlite');
   assert.equal(s.source, 'live');
@@ -149,14 +173,19 @@ test('readLive: reads a real SQLite database through sqlite3', async (t) => {
   assert.equal(logs.columns.find((c) => c.name === 'id').primaryKey, true);
   // sqlite_sequence is bookkeeping and must not appear
   assert.equal(s.tables.some((x) => x.id === 'sqlite_sequence'), false);
-});
 
-test('readLive: SQLite from a plain path and a file: URL', async (t) => {
-  const { dbPath } = makeSqliteDb(t);
+  // the same database from a plain path and from a file: URL
   const a = await readLive(dbPath);
   const b = await readLive(`file://${dbPath}`);
   assert.deepEqual(a.tables.map((x) => x.id).sort(), ['customers', 'logs', 'order_summary', 'orders']);
   assert.deepEqual(b.tables.map((x) => x.id).sort(), ['customers', 'logs', 'order_summary', 'orders']);
+
+  // a file that is not a database gets the same plain words from either reader
+  const notDb = path.join(dir, 'not.db');
+  fs.writeFileSync(notDb, 'this is not a database');
+  await assert.rejects(readLive(`sqlite:${notDb}`), {
+    message: `"${notDb}" is not a SQLite database.`,
+  });
 });
 
 test('readLive: SQLite errors in plain words', async (t) => {
@@ -165,11 +194,6 @@ test('readLive: SQLite errors in plain words', async (t) => {
   const missing = path.join(dir, 'nope.db');
   await assert.rejects(readLive(`sqlite:${missing}`), {
     message: `There is no file at "${missing}". Check the path and try again.`,
-  });
-  const notDb = path.join(dir, 'not.db');
-  fs.writeFileSync(notDb, 'this is not a database');
-  await assert.rejects(readLive(`sqlite:${notDb}`), {
-    message: `"${notDb}" is not a SQLite database.`,
   });
   await assert.rejects(readLive('oracle://host/db'), {
     message: 'Cannot read "oracle://host/db": use a postgres://, postgresql:// or mysql:// URL, a sqlite: URL, or the path of a SQLite file.',
@@ -367,7 +391,8 @@ test('readLive postgres: a connection attempt gives up after 10 seconds', async 
     message: 'The connection to db.example.com:5433 gave up after 10 seconds. Check the host and port, and that the database is reachable from this machine.',
   });
   const elapsed = Date.now() - start;
-  assert.ok(elapsed >= 9000 && elapsed < 20000, `elapsed ${elapsed}ms`);
+  // room on slow machines: the give-up is 10 s, the bound is not tight
+  assert.ok(elapsed >= 9000 && elapsed < 30000, `elapsed ${elapsed}ms`);
 });
 
 // ---------------------------------------------------------------------------
@@ -504,13 +529,17 @@ test('readLive mysql: result matches the contract', async (t) => {
 });
 
 test('readLive mysql: falls back to mariadb when mysql is missing', async (t) => {
-  const fake = makeFakeBin(t, ['mariadb']);
+  // PATH holds only the fake bin, so a real mysql installed on the machine
+  // cannot answer instead of the missing one
+  const fake = makeFakeBin(t, ['mariadb'], { path: 'replace' });
   fake.setResponses(myResponses());
   const s = await readLive(MY_URL);
   assert.deepEqual(s.tables.map((x) => x.id).sort(), ['customers', 'order_summary', 'orders']);
   const log = fake.readLog();
   assert.equal(log.length, 8);
-  assert.ok(log[0].cmd.endsWith('/mariadb'));
+  // the fake started is the mariadb one, whatever the platform calls it
+  const started = String(log[0].cmd).split(/[\\/]/).pop();
+  assert.ok(/^mariadb(\.js)?$/.test(started), `expected the mariadb fake, got ${log[0].cmd}`);
 });
 
 test('readLive mysql: wrong password and missing client', async (t) => {

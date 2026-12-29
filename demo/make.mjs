@@ -9,7 +9,7 @@
 
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const DEMO_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(DEMO_DIR, '..');
@@ -92,7 +92,8 @@ async function main() {
 
   // 3. Optional single-file output with no absolute path.
   if (args.values.out) {
-    const { renderPage } = await import(join(SCRIPTS, 'lib', 'render.mjs'));
+    // a file: URL: a bare absolute path is not a valid ESM specifier on Windows
+    const { renderPage } = await import(pathToFileURL(join(SCRIPTS, 'lib', 'render.mjs')).href);
     const plan = JSON.parse(readFileSync(join(dbplanDir, 'plan.json'), 'utf-8'));
     // Blank the absolute root so the single file can be shared anywhere.
     plan.meta.root = '';

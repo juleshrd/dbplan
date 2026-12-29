@@ -4,7 +4,7 @@ dbplan can read the structure of your real database and show the **drift** again
 
 ## What it needs
 
-- The **`psql`**, **`mysql`** (or **`mariadb`**) or **`sqlite3`** client program already on your machine. For SQLite, `node:sqlite` (Node 22+) is used as a fallback when `sqlite3` is not installed.
+- The **`psql`**, **`mysql`** (or **`mariadb`**) or **`sqlite3`** client program already on your machine. For SQLite, `node:sqlite` (Node 22+) is used as a fallback when `sqlite3` is not installed. On Windows the clients are found on `PATH` as `.exe` files; an npm-installed client works too, because its `.cmd` shim is read and the script it starts is run directly, never through a shell.
 - The **database address**: in an environment variable (default `DATABASE_URL`, or another name with `--url-env`), in `.env.local` or `.env` in the project root, or passed directly with `--url`.
 
 Install the client tools if they are missing:
@@ -72,6 +72,6 @@ Tables in schemas the live read never looked at (the Supabase internal schemas, 
 ## Honest limits
 
 - **Postgres live reading has been tested against a real PostgreSQL 19 server.** The test in `tests/health-regressions.test.mjs` runs against it when the environment variable `DBPLAN_TEST_PG` holds a connection URL (see [Developing dbplan](development.md#testing-against-a-real-postgres-server)); without that variable the Postgres tests use canned catalog data. The SQL queries are written for current Postgres versions; very old versions may answer differently.
-- **SQLite is read for real in the tests**: `tests/live.test.mjs` creates a real database file and reads it through the `sqlite3` client. SQLite reads the file's schema, which is always current; there is no server to drift from.
+- **SQLite is read for real in the tests**: `tests/live.test.mjs` creates a real database file and reads it, through the `sqlite3` client when it is installed and through `node:sqlite` otherwise (a machine with neither skips that one test, with the reason printed). SQLite reads the file's schema, which is always current; there is no server to drift from.
 - **MySQL live reading has only been tested against a stand-in client, not a real server.** The queries are standard `information_schema` queries, but they have not been run against a live MySQL or MariaDB instance in the test suite.
 - The read is a **point in time**. If the database changes after the read, rebuild with a fresh `live.mjs` run.

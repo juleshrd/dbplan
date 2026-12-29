@@ -4,7 +4,7 @@
 The map is open but has nobody to ask. Install [Claude Code](https://code.claude.com/docs/en/overview) or one of the other supported tools (Codex, Mistral Vibe), sign in, and restart the map's server (`node dbplan/serve.mjs`). Or name the helper explicitly: `--engine claude`, `--engine codex` or `--engine vibe`.
 
 ### The helper is installed but not found
-`serve.mjs` searches your `PATH` and `~/.local/bin`. Elsewhere? Add its folder to the server process's `PATH`, or launch the server from a terminal that has it.
+`serve.mjs` searches your `PATH` and `~/.local/bin`. On Windows it also tries the `PATHEXT` extensions (a real `.exe` wins over a `.cmd` shim), and an npm-installed helper works: its `.cmd` shim is read and the script it starts is run directly. Elsewhere? Add its folder to the server process's `PATH`, or launch the server from a terminal that has it.
 
 ### A question fails with "You are not signed in"
 The helper reports you are signed out. Open the tool (or run its login command), sign in, and ask again.

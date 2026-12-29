@@ -231,7 +231,7 @@ function checkPrograms(root) {
 // changes in any way, or another computed import appears anywhere, the check
 // fails. The allowed call is rewritten to a literal import before scanning.
 const COMPUTED_IMPORT_EXCEPTIONS = new Map([
-  ['demo/make.mjs', ["await import(join(SCRIPTS, 'lib', 'render.mjs'))"]],
+  ['demo/make.mjs', ["await import(pathToFileURL(join(SCRIPTS, 'lib', 'render.mjs')).href)"]],
 ]);
 
 function checkNoEval(root) {

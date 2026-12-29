@@ -34,9 +34,9 @@ Asking on the map spawns your AI tool; it reaches its provider as usual, on your
 | `node` | throughout | Running dbplan's own scripts |
 | `open` (macOS), `cmd /c start` (Windows), `xdg-open` (Linux) | launching the map | Opens the map's local URL in your browser |
 | `claude`, `codex` or `vibe` | Ask bar questions | Answers them, read-only |
-| `taskkill` (Windows only) | stopping a question | Killing the AI process tree when you press Stop |
+| `taskkill` (Windows only) | stopping a question or the server | Killing the AI process tree when you press Stop, and the recorded server with `--stop` |
 
-Every program starts with its argument array directly; no shell interprets the command line (`shell: false` throughout). The single exception is Windows' `cmd /c start`, which receives nothing but the map's local URL.
+Every program starts with its argument array directly; no shell interprets the command line (`shell: false` throughout). The single exception is Windows' `cmd /c start`, which receives nothing but the map's local URL. On Windows a program is found through `PATH` and `PATHEXT` (a real `.exe` wins over a shim), and an npm `.cmd` shim is never run through a shell: the shim is read to find the `.js` or `.exe` it starts, and that target is started directly, with an argument array.
 
 ### What runs without asking
 
@@ -79,7 +79,7 @@ Compare the output with the table above. The elkjs file matches the official npm
 
 Inside the plugin, every dynamic `import()` uses a **literal** path: `node:sqlite` in `live.mjs` (the SQLite fallback, guarded so Node 18 without it still works). No plugin code is ever loaded from a path built at run time.
 
-One exception exists outside the plugin, in the repo's dev tooling: `demo/make.mjs` (which builds the Brewline demo map and is not part of the plugin) imports `skills/dbplan/scripts/lib/render.mjs` through a path built at run time. The supply-chain test covers `demo/` and allows exactly that one call; any other computed import, there or anywhere else, fails the test.
+One exception exists outside the plugin, in the repo's dev tooling: `demo/make.mjs` (which builds the Brewline demo map and is not part of the plugin) imports `skills/dbplan/scripts/lib/render.mjs` through a `file:` URL built at run time (`pathToFileURL(...).href`, because a bare absolute path is not a valid ESM specifier on Windows). The supply-chain test covers `demo/` and allows exactly that one call; any other computed import, there or anywhere else, fails the test.
 
 ## Checked on every change
 

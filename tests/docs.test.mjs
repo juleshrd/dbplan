@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = join(REPO, 'docs');
@@ -165,7 +165,8 @@ test('every option named in the docs exists in the scripts', () => {
 // ---------------------------------------------------------------------------
 
 test('every health check id is documented and exists', async () => {
-  const { CHECKS } = await import(join(SCRIPTS_DIR, 'lib/health.mjs'));
+  // a file: URL: a bare absolute path is not a valid ESM specifier on Windows
+  const { CHECKS } = await import(pathToFileURL(join(SCRIPTS_DIR, 'lib/health.mjs')).href);
   const codeIds = new Set(CHECKS.map((c) => c.id));
 
   // ids mentioned in docs

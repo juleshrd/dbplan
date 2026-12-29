@@ -77,22 +77,103 @@ function realName(t) {
 
 /* ---------------------------------------------------------------- engine discovery */
 
+// Windows environment variables are case-insensitive, but a copied env
+// object keeps the original casing of its keys.
+function pathDirs(env) {
+  const raw = env.PATH ?? env.Path ?? env.path ?? '';
+  return String(raw).split(path.delimiter).filter(Boolean);
+}
+
+function programCandidates(name, env) {
+  if (path.extname(name)) return [name];
+  if (process.platform !== 'win32') return [name];
+  const raw = env.PATHEXT ?? env.Pathext ?? env.pathext ?? '.COM;.EXE;.BAT;.CMD';
+  const exts = [...new Set(String(raw).split(';').map((e) => e.trim().toUpperCase()).filter(Boolean))];
+  // prefer a real .exe over a .cmd or .bat shim
+  const ordered = exts.includes('.EXE') ? ['.EXE', ...exts.filter((e) => e !== '.EXE')] : exts;
+  return ordered.map((e) => name + e);
+}
+
+function isProgramFile(full) {
+  try {
+    if (process.platform !== 'win32') fs.accessSync(full, fs.constants.X_OK);
+    return fs.statSync(full).isFile();
+  } catch (e) { return false; }
+}
+
 export function findOnPath(name, env = process.env) {
-  const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  if (name.includes('/') || name.includes('\\') || path.isAbsolute(name)) {
+    return isProgramFile(name) ? name : null;
+  }
+  const dirs = pathDirs(env);
   const home = env.HOME || env.USERPROFILE || os.homedir();
   if (home) dirs.push(path.join(home, '.local', 'bin'));
-  const exts = process.platform === 'win32' ? ['', '.cmd', '.exe', '.bat'] : [''];
+  // directory entries are matched case-insensitively on Windows, and the
+  // name as it is on disk is returned
+  const win32 = process.platform === 'win32';
   for (const dir of dirs) {
-    for (const ext of exts) {
-      const full = path.join(dir, name + ext);
-      try {
-        fs.accessSync(full, fs.constants.X_OK);
-        const st = fs.statSync(full);
-        if (st.isFile()) return full;
-      } catch (e) { /* not here */ }
-    }
+    const found = findInDir(dir, programCandidates(name, env), win32);
+    if (found) return found;
   }
   return null;
+}
+
+function findInDir(dir, candidates, win32) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (e) {
+    return null;
+  }
+  const byKey = new Map();
+  for (const e of entries) byKey.set(win32 ? e.toLowerCase() : e, e);
+  for (const c of candidates) {
+    const actual = byKey.get(win32 ? c.toLowerCase() : c);
+    if (actual === undefined) continue;
+    const full = path.join(dir, actual);
+    if (isProgramFile(full)) return full;
+  }
+  return null;
+}
+
+// A .cmd or .bat shim cannot be started without a shell since the Node
+// security fix (EINVAL). Read the shim to find what it starts: the .js file
+// it runs with node (started with this process's own node), or another .exe.
+// That target is started directly, with an argument array, never through a
+// shell. Returns { command, args } for spawn, or null when the shim cannot
+// be understood.
+function shimTarget(cmdPath) {
+  let text;
+  try {
+    text = fs.readFileSync(cmdPath, 'utf8');
+  } catch (e) {
+    return null;
+  }
+  const dir = path.dirname(cmdPath);
+  // %~dp0 is the shim's own folder in batch syntax (no trailing %)
+  const expanded = text.replace(/%~?dp0%?/gi, dir + path.sep);
+  const clean = (s) => String(s ?? '').trim().replace(/^[@"']+/, '').replace(/["'\s]+$/, '');
+  const js = /"([^"\r\n]+?\.js)"|(\S+?\.js)/i.exec(expanded);
+  if (js) {
+    const p = path.resolve(dir, clean(js[1] ?? js[2]));
+    if (isProgramFile(p)) return { command: process.execPath, args: [p] };
+  }
+  const exeRe = /"([^"\r\n]+?\.exe)"|(\S+?\.exe)/gi;
+  let m;
+  while ((m = exeRe.exec(expanded)) !== null) {
+    const p = path.resolve(dir, clean(m[1] ?? m[2]));
+    if (path.basename(p).toLowerCase() === 'node.exe') continue;
+    if (isProgramFile(p)) return { command: p, args: [] };
+  }
+  return null;
+}
+
+// How to start a program file found on PATH: { command, args } for spawn.
+function startCommand(found) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
+    return shimTarget(found);
+  }
+  return { command: found, args: [] };
 }
 
 export function resolveEngine(flag, plan) {
@@ -227,7 +308,11 @@ export const PARSERS = { claude: parseClaudeLine, codex: parseCodexLine, vibe: p
 export function relativeToRoot(text) {
   let out = String(text == null ? '' : text);
   const variants = new Set();
-  for (const r of [ROOT, path.resolve(ROOT)]) {
+  const roots = [ROOT, path.resolve(ROOT)];
+  // the real path too: Windows can hand one form (an 8.3 short name) to the
+  // server and report the other (the long name) from the engine's cwd
+  try { roots.push(fs.realpathSync(ROOT)); } catch (e) { /* gone */ }
+  for (const r of roots) {
     if (!r) continue;
     variants.add(r);
     variants.add(r.split(path.sep).join('/'));
@@ -547,8 +632,16 @@ function helpHasFlag(help, flag) {
 }
 
 function checkEngineOptions(engineName, enginePath) {
+  const start = startCommand(enginePath);
+  if (!start) return Promise.resolve({ ok: false, missing: ['--help'] });
   let mtimeMs = 0;
-  try { mtimeMs = fs.statSync(enginePath).mtimeMs; } catch (e) {
+  try {
+    // the shim and what it starts both count: a changed target re-checks
+    for (const p of [enginePath, start.command, ...start.args]) {
+      try { mtimeMs = Math.max(mtimeMs, fs.statSync(p).mtimeMs); } catch (e) { /* not a file */ }
+    }
+    if (!mtimeMs) throw new Error('not a file');
+  } catch (e) {
     return Promise.resolve({ ok: false, missing: ['--help'] });
   }
   const cached = helpCache.get(enginePath);
@@ -557,7 +650,7 @@ function checkEngineOptions(engineName, enginePath) {
     const finish = (result) => resolve(result);
     let child;
     try {
-      child = spawn(enginePath, ENGINE_HELP_ARGS[engineName] || ['--help'], {
+      child = spawn(start.command, [...start.args, ...(ENGINE_HELP_ARGS[engineName] || ['--help'])], {
         cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (e) {
@@ -603,11 +696,22 @@ function checkEngineOptions(engineName, enginePath) {
 
 /* ---------------------------------------------------------------- process tree kill */
 
+// taskkill lives in System32, which is not always on the PATH of the process
+// that needs it (a server started with a minimal environment, for one).
+function taskkillProgram(env = process.env) {
+  const root = env.SystemRoot ?? env.systemroot ?? '';
+  if (root) {
+    const full = path.join(root, 'System32', 'taskkill.exe');
+    if (isProgramFile(full)) return full;
+  }
+  return findOnPath('taskkill', env) || 'taskkill';
+}
+
 export function killTree(child) {
   if (!child || !child.pid) return;
   try {
     if (process.platform === 'win32') {
-      const k = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      const k = spawn(taskkillProgram(), ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
       k.on('error', () => {});
     } else {
       try { process.kill(-child.pid, 'SIGTERM'); } catch (e) {
@@ -826,6 +930,10 @@ export function createServer(opts) {
     if (!enginePath) {
       return fail(engineName + ' is not installed. Install it, or start the server with --engine and another helper.');
     }
+    const start = startCommand(enginePath);
+    if (!start) {
+      return fail('Could not start ' + engineName + '. It is installed, but dbplan cannot read how to start it.');
+    }
     // refuse rather than ask with weaker limits when the CLI is too old
     const cap = await checkEngineOptions(engineName, enginePath);
     if (!cap.ok) {
@@ -851,7 +959,7 @@ export function createServer(opts) {
     sseOpen(res);
     let child;
     try {
-      child = spawn(enginePath, argv.args, {
+      child = spawn(start.command, [...start.args, ...argv.args], {
         cwd: ROOT,
         detached: process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -1084,6 +1192,31 @@ async function stopServer(log = console.log) {
   if (pong.root !== ROOT) {
     log('The server on port ' + info.port + ' belongs to ' + pong.root + ', not this project. Nothing was stopped.');
     return 1;
+  }
+  if (process.platform === 'win32') {
+    // Windows cannot deliver SIGTERM: the process dies without running its
+    // exit handlers. Kill the whole tree here, wait for the port to close,
+    // and remove the record file the dead server could not remove itself.
+    try {
+      const k = spawn(taskkillProgram(), ['/pid', String(info.pid), '/T', '/F'], { stdio: 'ignore' });
+      k.on('error', () => {});
+    } catch (e) {
+      log('The recorded process ' + info.pid + ' is gone. Removing the stale record.');
+      try { fs.unlinkSync(SERVER_FILE); } catch (e2) {}
+      return 0;
+    }
+    for (let i = 0; i < 20; i++) {
+      if (!(await pingPort(info.port, 500))) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const closed = !(await pingPort(info.port, 500));
+    if (!closed) {
+      log('The server on port ' + info.port + ' did not stop. The record was kept.');
+      return 1;
+    }
+    try { fs.unlinkSync(SERVER_FILE); } catch (e) {}
+    log('Stopped the dbplan server (pid ' + info.pid + ', port ' + info.port + ').');
+    return 0;
   }
   try {
     process.kill(info.pid, 'SIGTERM');

@@ -11,6 +11,7 @@ import { applySql } from '../skills/dbplan/scripts/lib/sql-schema.mjs';
 import { CHECKS, checkHealth } from '../skills/dbplan/scripts/lib/health.mjs';
 import { compareSchemas } from '../skills/dbplan/scripts/lib/drift.mjs';
 import { readLive, redactUrl } from '../skills/dbplan/scripts/lib/live.mjs';
+import { makeFakePrograms } from './helpers/fake-program.mjs';
 
 function schemaFrom(sql, dialect = 'postgres') {
   const s = emptySchema(dialect);
@@ -47,28 +48,23 @@ process.exit(1);
 `;
 
 function makeFakeBin(t, names) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-reg-'));
-  const bin = path.join(dir, 'bin');
-  fs.mkdirSync(bin);
-  for (const n of names) fs.writeFileSync(path.join(bin, n), FAKE_CLIENT, { mode: 0o755 });
+  const sources = {};
+  for (const n of names) sources[n] = FAKE_CLIENT;
+  const { dir } = makeFakePrograms(t, sources);
   const log = path.join(dir, 'log.jsonl');
   const responses = path.join(dir, 'responses.json');
   fs.writeFileSync(responses, '[]');
   const old = {
-    PATH: process.env.PATH,
     DBPLAN_FAKE_LOG: process.env.DBPLAN_FAKE_LOG,
     DBPLAN_FAKE_RESPONSES: process.env.DBPLAN_FAKE_RESPONSES,
   };
-  process.env.PATH = bin + path.delimiter + (old.PATH ?? '');
   process.env.DBPLAN_FAKE_LOG = log;
   process.env.DBPLAN_FAKE_RESPONSES = responses;
   t.after(() => {
-    process.env.PATH = old.PATH;
     if (old.DBPLAN_FAKE_LOG === undefined) delete process.env.DBPLAN_FAKE_LOG;
     else process.env.DBPLAN_FAKE_LOG = old.DBPLAN_FAKE_LOG;
     if (old.DBPLAN_FAKE_RESPONSES === undefined) delete process.env.DBPLAN_FAKE_RESPONSES;
     else process.env.DBPLAN_FAKE_RESPONSES = old.DBPLAN_FAKE_RESPONSES;
-    fs.rmSync(dir, { recursive: true, force: true });
   });
   return {
     setResponses: (r) => fs.writeFileSync(responses, JSON.stringify(r)),

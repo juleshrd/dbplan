@@ -5,7 +5,8 @@
 // Signatures: docs/contract.md. Zero dependencies, Node 18+, ES modules.
 
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { emptySchema, tableId, finalize } from './model.mjs';
 import { applySql } from './sql-schema.mjs';
 import { tokenize, splitStatements } from './sql-tokens.mjs';
@@ -52,11 +53,127 @@ function firstLine(s) {
   return line ? line.trim() : '';
 }
 
+// ---------------------------------------------------------------------------
+// finding and starting the client programs
+//
+// The clients live on PATH. On Windows they are .exe files, or .cmd shims
+// written by npm, and a .cmd cannot be started without a shell since the
+// Node security fix (EINVAL): the shim is read to find the .js or .exe it
+// starts, and that target is started directly with an argument array.
+// Never a shell, never text from outside in one.
+// ---------------------------------------------------------------------------
+
+function pathDirs(env) {
+  // Windows environment variables are case-insensitive, but a copied env
+  // object keeps the original casing of its keys.
+  const raw = env.PATH ?? env.Path ?? env.path ?? '';
+  return String(raw).split(delimiter).filter(Boolean);
+}
+
+function programCandidates(name, env) {
+  if (extname(name)) return [name];
+  if (process.platform !== 'win32') return [name];
+  const raw = env.PATHEXT ?? env.Pathext ?? env.pathext ?? '.COM;.EXE;.BAT;.CMD';
+  const exts = [...new Set(String(raw).split(';').map((e) => e.trim().toUpperCase()).filter(Boolean))];
+  // prefer a real .exe over a .cmd or .bat shim
+  const ordered = exts.includes('.EXE') ? ['.EXE', ...exts.filter((e) => e !== '.EXE')] : exts;
+  return ordered.map((e) => name + e);
+}
+
+function isProgramFile(full) {
+  try {
+    if (process.platform !== 'win32') accessSync(full, constants.X_OK);
+    return statSync(full).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// The file a program name resolves to on PATH, or null when it is not there.
+// Directory entries are matched case-insensitively on Windows, and the name
+// as it is on disk is returned.
+function findProgram(name, env) {
+  if (name.includes('/') || name.includes('\\') || isAbsolute(name)) {
+    return isProgramFile(name) ? name : null;
+  }
+  const win32 = process.platform === 'win32';
+  for (const dir of pathDirs(env)) {
+    const found = findInDir(dir, programCandidates(name, env), win32);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findInDir(dir, candidates, win32) {
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const byKey = new Map();
+  for (const e of entries) byKey.set(win32 ? e.toLowerCase() : e, e);
+  for (const c of candidates) {
+    const actual = byKey.get(win32 ? c.toLowerCase() : c);
+    if (actual === undefined) continue;
+    const full = join(dir, actual);
+    if (isProgramFile(full)) return full;
+  }
+  return null;
+}
+
+// Reads an npm-style .cmd shim to find what it starts: the .js file it runs
+// with node (started with this process's own node), or another .exe.
+// Returns { command, args } for spawn, or null when the shim cannot be
+// understood (then the program counts as not startable, not as found).
+function shimTarget(cmdPath) {
+  let text;
+  try {
+    text = readFileSync(cmdPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const dir = dirname(cmdPath);
+  // %~dp0 is the shim's own folder in batch syntax (no trailing %)
+  const expanded = text.replace(/%~?dp0%?/gi, dir + sep);
+  const clean = (s) => String(s ?? '').trim().replace(/^[@"']+/, '').replace(/["'\s]+$/, '');
+  const js = /"([^"\r\n]+?\.js)"|(\S+?\.js)/i.exec(expanded);
+  if (js) {
+    const p = resolve(dir, clean(js[1] ?? js[2]));
+    if (isProgramFile(p)) return { command: process.execPath, args: [p] };
+  }
+  const exeRe = /"([^"\r\n]+?\.exe)"|(\S+?\.exe)/gi;
+  let m;
+  while ((m = exeRe.exec(expanded)) !== null) {
+    const p = resolve(dir, clean(m[1] ?? m[2]));
+    if (basename(p).toLowerCase() === 'node.exe') continue;
+    if (isProgramFile(p)) return { command: p, args: [] };
+  }
+  return null;
+}
+
+// How to start a resolved program file: { command, args } for spawn.
+function startCommand(found) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
+    return shimTarget(found);
+  }
+  return { command: found, args: [] };
+}
+
 function runProgram(command, args, { env, timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
+    const effectiveEnv = env ?? process.env;
+    const found = findProgram(command, effectiveEnv);
+    const start = found ? startCommand(found) : null;
+    if (!start) {
+      const err = new Error(`The program "${command}" was not found on PATH.`);
+      err.code = 'ENOENT';
+      reject(err);
+      return;
+    }
     let child;
     try {
-      child = spawn(command, args, { env: env ?? process.env, shell: false });
+      child = spawn(start.command, [...start.args, ...args], { env: effectiveEnv, shell: false });
     } catch (e) {
       reject(e);
       return;
@@ -892,6 +1009,10 @@ async function readSqliteViaNode(path) {
       .prepare('SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid')
       .all();
   } catch (e) {
+    // the same plain words as the sqlite3 program gives for this file
+    if (/not a database/i.test(String((e && e.message) ?? e))) {
+      throw fail(`"${path}" is not a SQLite database.`);
+    }
     throw fail(`Could not read "${path}" as a SQLite database: ${e.message}`);
   } finally {
     if (db) {

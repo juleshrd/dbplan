@@ -24,6 +24,7 @@ import {
   queryProgress,
   resolveEngine,
 } from '../skills/dbplan/assets/serve.mjs';
+import { makeFakePrograms, pathValue, setPathValue, writeFakeProgram } from './helpers/fake-program.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE_ASSET = path.join(REPO, 'skills', 'dbplan', 'assets', 'serve.mjs');
@@ -184,16 +185,12 @@ if (mode === 'slow') {
 `;
 
 function makeFakeBin(t, engines = ['claude', 'codex', 'vibe']) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-bin-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const src = { claude: FAKE_CLAUDE, codex: FAKE_CODEX, vibe: FAKE_VIBE };
-  for (const name of engines) {
-    const file = path.join(dir, name);
-    // absolute node shebang: the fake needs no PATH, so tests stay hermetic
-    fs.writeFileSync(file, '#!' + process.execPath + '\n' + src[name].split('\n').slice(1).join('\n'));
-    fs.chmodSync(file, 0o755);
-  }
-  return dir;
+  const sources = {};
+  for (const name of engines) sources[name] = src[name];
+  // the bin dir goes into the server child's PATH, not this process's, so
+  // the fakes are found the same route a real installed engine is found
+  return makeFakePrograms(t, sources, { path: 'none' }).bin;
 }
 
 function startServer(t, proj, opts = {}) {
@@ -201,10 +198,15 @@ function startServer(t, proj, opts = {}) {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const env = {
     ...process.env,
-    PATH: opts.bin || '',
     HOME: home,
     ...(opts.env || {}),
   };
+  // one PATH key only: Windows environment variables are case-insensitive,
+  // and a block holding both Path and PATH is ambiguous for the child.
+  // SYSTEMROOT, TEMP and USERPROFILE stay inherited: a Windows child needs
+  // them to start at all.
+  for (const k of Object.keys(env)) if (/^path$/i.test(k)) delete env[k];
+  env.PATH = opts.bin || '';
   const child = spawn(process.execPath,
     [path.join(proj.dbplan, 'serve.mjs'), '--port', '0', ...(opts.args || [])],
     { env });
@@ -218,6 +220,15 @@ function startServer(t, proj, opts = {}) {
     try { child.kill('SIGTERM'); } catch (e) {}
     await new Promise((r) => setTimeout(r, 400));
     try { child.kill('SIGKILL'); } catch (e) {}
+    // Windows cannot deliver SIGTERM: the server dies without running its
+    // exit handlers, so kill its whole tree here and leave nothing behind
+    if (process.platform === 'win32' && child.pid) {
+      const root = process.env.SystemRoot || 'C:\\Windows';
+      try {
+        spawnSync(path.join(root, 'System32', 'taskkill.exe'),
+          ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      } catch (e) {}
+    }
   });
   const portPromise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('server did not start. out=' + out + ' err=' + err)), 15000);
@@ -633,26 +644,27 @@ test('engineArgv: claude, codex, vibe shapes', () => {
   assert.equal(engineArgv('nope', {}), null);
 });
 
-test('findOnPath: PATH dirs and ~/.local/bin, windows extensions aside', (t) => {
+test('findOnPath: PATH dirs and ~/.local/bin, with the Windows extensions', (t) => {
   const bin = makeFakeBin(t, ['claude']);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-home-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  assert.equal(findOnPath('claude', { PATH: bin, HOME: home }), path.join(bin, 'claude'));
+  // on Windows a program on PATH is found as its .cmd shim or .exe
+  const claudeFile = process.platform === 'win32' ? path.join(bin, 'claude.cmd') : path.join(bin, 'claude');
+  assert.equal(findOnPath('claude', { PATH: bin, HOME: home }), claudeFile);
   assert.equal(findOnPath('codex', { PATH: bin, HOME: home }), null);
   const localBin = path.join(home, '.local', 'bin');
   fs.mkdirSync(localBin, { recursive: true });
-  fs.writeFileSync(path.join(localBin, 'codex'), FAKE_CODEX);
-  fs.chmodSync(path.join(localBin, 'codex'), 0o755);
-  assert.equal(findOnPath('codex', { PATH: bin, HOME: home }), path.join(localBin, 'codex'));
+  const codexFile = writeFakeProgram(localBin, 'codex', FAKE_CODEX);
+  assert.equal(findOnPath('codex', { PATH: bin, HOME: home }), codexFile);
 });
 
 test('resolveEngine: flag, then plan meta, then first installed', (t) => {
   const bin = makeFakeBin(t, ['codex']);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-home-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const oldPath = process.env.PATH;
+  const oldPath = pathValue(process.env);
   const oldHome = process.env.HOME;
-  process.env.PATH = bin;
+  setPathValue(process.env, bin);
   process.env.HOME = home;
   try {
     assert.equal(resolveEngine('claude', PLAN), 'claude', 'flag wins even if not installed');
@@ -661,8 +673,9 @@ test('resolveEngine: flag, then plan meta, then first installed', (t) => {
     assert.equal(resolveEngine(null, null), 'codex');
     assert.equal(resolveEngine('nope', PLAN), null, 'unknown flag');
   } finally {
-    process.env.PATH = oldPath;
-    process.env.HOME = oldHome;
+    setPathValue(process.env, oldPath);
+    if (oldHome === undefined) delete process.env.HOME;
+    else process.env.HOME = oldHome;
   }
 });
 
@@ -871,7 +884,9 @@ test('ask through fake claude: progress, answer, json block parsed', async (t) =
   const log = readLog(logFile);
   const argv = askArgv(log);
   assert.ok(argv, 'the engine ran for the question: ' + JSON.stringify(log));
-  assert.equal(log[0].cwd, proj.dir, 'engine runs in the project root');
+  // realpath on both sides: Windows can report the 8.3 short name in one
+  // place and the long name in the other
+  assert.equal(fs.realpathSync(log[0].cwd), fs.realpathSync(proj.dir), 'engine runs in the project root');
   assert.ok(argv.includes('--strict-mcp-config'));
   assert.equal(argv[argv.indexOf('--setting-sources') + 1], '');
   assert.equal(argv[argv.indexOf('--tools') + 1], 'Read,Grep,Glob,Bash');
@@ -936,7 +951,7 @@ test('ask through fake codex: read-only flags, prompt on stdin', async (t) => {
   assert.ok(argv.includes('--ignore-rules'));
   assert.equal(argv[argv.indexOf('-c') + 1], 'approval_policy="never"');
   assert.equal(argv[argv.length - 1], '-');
-  assert.equal(log[0].cwd, proj.dir);
+  assert.equal(fs.realpathSync(log[0].cwd), fs.realpathSync(proj.dir));
   const stdin = log.find((l) => l.stdin).stdin;
   assert.ok(stdin.includes('<question>'));
 });
@@ -1230,7 +1245,15 @@ test('server.json is written on start and removed on exit', async (t) => {
   assert.equal(info.pid, s.child.pid);
   assert.equal(info.port, s.port);
   assert.ok(!Number.isNaN(Date.parse(info.startedAt)));
-  s.child.kill('SIGTERM');
+  if (process.platform === 'win32') {
+    // Windows cannot deliver SIGTERM to a console process: the server would
+    // die without running its exit handlers. Stop it the supported way;
+    // --stop removes the record itself there (covered below too).
+    const res = await runStop(proj);
+    assert.equal(res.status, 0, res.stderr);
+  } else {
+    s.child.kill('SIGTERM');
+  }
   await waitExit(s.child);
   assert.equal(fs.existsSync(file), false);
 });

@@ -32,8 +32,8 @@ cpSync(join(REPO, 'skills', 'dbplan'), join(WORK, 'skills', 'dbplan'), { recursi
 // A minimal environment for the scripts: no engine markers, but the
 // variables a Windows process needs to start at all.
 function cleanEnv() {
-  const env = { PATH: process.env.PATH || '' };
-  for (const k of ['HOME', 'USERPROFILE', 'SYSTEMROOT']) {
+  const env = { PATH: process.env.PATH || process.env.Path || '' };
+  for (const k of ['HOME', 'USERPROFILE', 'SYSTEMROOT', 'TEMP', 'TMP']) {
     if (process.env[k]) env[k] = process.env[k];
   }
   return env;
