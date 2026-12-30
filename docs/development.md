@@ -148,7 +148,7 @@ Without the variable the test is skipped and everything else still runs. The ser
 - Versions follow [semver](https://semver.org): before 1.0, patch (0.1.x) means fixes and small improvements, minor (0.x.0) means features.
 - Users get an update only when the version changes, so ship fixes promptly instead of letting them sit on `main`.
 - Anything users will notice earns a `CHANGELOG.md` line under `## Unreleased`, worded plainly.
-- The version lives in four places that must agree: `package.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and `DBPLAN_VERSION` in `skills/dbplan/scripts/lib/plan.mjs`; the README badge matches too. `tests/docs.test.mjs` fails when any differ.
+- The version lives in four places that must agree: `package.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and `DBPLAN_VERSION` in `skills/dbplan/scripts/lib/plan.mjs`; the README badge matches too. The badge is the file `docs/images/badges/version-X.Y.Z.svg`: rename it and edit its text when the version changes. `tests/docs.test.mjs` fails when any differ.
 
 ### Releasing
 

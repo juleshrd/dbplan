@@ -5,6 +5,10 @@
 //     (missing images fail the test like any other missing file);
 //   - every picture in docs/images is used in README.md or docs/*.md,
 //     and every picture is within its size limit;
+//   - every image in the docs is a local file that exists (no http(s)
+//     images, srcset included, code fences ignored), and every SVG in
+//     docs/images/badges is used and self-contained (no script, no
+//     external href or url);
 //   - every script, option and check id named in the docs exists in the code,
 //     and every check id in the code is documented;
 //   - versions agree (README badge, package.json, both plugin.json files,
@@ -132,6 +136,101 @@ test('pictures are within their size limits', () => {
     else if (f.endsWith('.gif') && f !== 'demo.gif' && size > GIF_MAX) problems.push(`${f}: ${size} bytes exceeds 4 MB`);
   }
   assert.deepEqual(problems, [], 'pictures must be within their size limits');
+});
+
+// ---------------------------------------------------------------------------
+// images are local files; badge SVGs are used and self-contained
+// ---------------------------------------------------------------------------
+
+// the text with fenced code blocks removed, so examples inside them are
+// not read as real images
+function withoutCodeFences(text) {
+  const out = [];
+  let fence = null; // { char, len } of the opening marker
+  for (const line of text.split('\n')) {
+    const m = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      const rest = m ? line.slice(m[0].length) : '';
+      if (m && m[1][0] === fence.char && m[1].length >= fence.len && /^\s*$/.test(rest)) fence = null;
+      continue;
+    }
+    if (m) {
+      fence = { char: m[1][0], len: m[1].length };
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+// every image reference in a markdown file: markdown images (also inside
+// linked badges [![alt](img)](target)), <img src> and <source srcset>
+// (a srcset holds comma-separated candidates, each "url descriptor")
+function extractImages(text, file) {
+  const out = [];
+  let m;
+  const mdRe = /!\[[^\]]*\]\(\s*([^)\s]+)/g;
+  while ((m = mdRe.exec(text)) !== null) out.push({ url: m[1], file });
+  const imgRe = /<img[^>]+?\ssrc="([^"]+)"/g;
+  while ((m = imgRe.exec(text)) !== null) out.push({ url: m[1], file });
+  const srcRe = /<source[^>]+?\ssrcset="([^"]+)"/g;
+  while ((m = srcRe.exec(text)) !== null) {
+    for (const candidate of m[1].split(',')) {
+      const url = candidate.trim().split(/\s+/)[0];
+      if (url) out.push({ url, file });
+    }
+  }
+  return out;
+}
+
+function isRemoteImage(url) {
+  return /^(https?:)?\/\//.test(url);
+}
+
+test('images are local files that exist, and badge SVGs are used and self-contained', () => {
+  const problems = [];
+  const usedImages = new Set();
+
+  // every image in README.md and docs/*.md is a local file that exists
+  for (const file of markdownFiles()) {
+    const text = withoutCodeFences(readText(file));
+    for (const { url } of extractImages(text, file)) {
+      if (isRemoteImage(url)) {
+        problems.push(`${relative(REPO, file)}: image "${url}" is remote, not a local file`);
+        continue;
+      }
+      const path = url.split('#')[0];
+      if (!path) continue;
+      let rel = resolve(dirname(file), path).replace(REPO, '').replace(/\\/g, '/');
+      if (rel.startsWith('/')) rel = rel.slice(1);
+      usedImages.add(rel);
+      if (!existsSync(resolve(dirname(file), path))) {
+        problems.push(`${relative(REPO, file)}: image "${url}" does not exist`);
+      }
+    }
+  }
+
+  // every SVG in docs/images/badges is used, with no script and no
+  // external href or url (fragment-only references like url(#clip-x) are fine)
+  const badgesDir = join(DOCS, 'images', 'badges');
+  for (const f of readdirSync(badgesDir).filter((f) => f.endsWith('.svg')).sort()) {
+    const rel = `docs/images/badges/${f}`;
+    if (!usedImages.has(rel)) problems.push(`${rel} is not referenced in README.md or docs/*.md`);
+    const svg = readText(join(badgesDir, f));
+    if (/<script/i.test(svg)) problems.push(`${rel}: contains a <script`);
+    if (/<foreignObject/i.test(svg)) problems.push(`${rel}: contains a <foreignObject`);
+    let m;
+    const hrefRe = /(?:xlink:)?href\s*=\s*"([^"]*)"/gi;
+    while ((m = hrefRe.exec(svg)) !== null) {
+      if (!m[1].startsWith('#')) problems.push(`${rel}: external href "${m[1]}"`);
+    }
+    const urlRe = /url\(\s*['"]?([^'")]+)['"]?\s*\)/gi;
+    while ((m = urlRe.exec(svg)) !== null) {
+      if (!m[1].startsWith('#')) problems.push(`${rel}: external url(${m[1]})`);
+    }
+  }
+
+  assert.deepEqual(problems, [], 'images must be local files that exist; badge SVGs must be used and self-contained');
 });
 
 // ---------------------------------------------------------------------------
@@ -266,8 +365,8 @@ test('versions agree across manifests, README badge and plan.mjs', () => {
   if (pkg.version !== claude.version) problems.push(`package.json (${pkg.version}) != .claude-plugin/plugin.json (${claude.version})`);
   if (pkg.version !== codex.version) problems.push(`package.json (${pkg.version}) != .codex-plugin/plugin.json (${codex.version})`);
 
-  // README badge (path style ".../version-0.1.0-..." or static style "label=version&message=0.1.0")
-  const badgeRe = /(?:version-|label=version&message=)([0-9.]+)/;
+  // README badge: the local file docs/images/badges/version-X.Y.Z.svg
+  const badgeRe = /version-(\d+\.\d+\.\d+)\.svg/;
   const badge = readme.match(badgeRe);
   if (!badge) {
     problems.push('README.md has no version badge');

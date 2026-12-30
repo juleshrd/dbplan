@@ -11,14 +11,14 @@
 
 Point it at a project and your AI (Claude, Codex or Mistral Vibe) reads the schema files and the code that uses them, then builds an interactive map of the database. Every table and column is named in plain English, and the risky shapes are flagged.
 
-[![Current release](https://img.shields.io/static/v1?label=version&message=0.1.0&color=111)](CHANGELOG.md)
-[![CI status](https://github.com/juleshrd/dbplan/actions/workflows/test.yml/badge.svg)](https://github.com/juleshrd/dbplan/actions/workflows/test.yml)
-[![MIT licensed](https://img.shields.io/static/v1?label=license&message=MIT&color=111)](LICENSE)
-[![Node.js 18 or later](https://img.shields.io/static/v1?label=node&message=18%2B&color=111)](https://nodejs.org)
-[![No runtime dependencies](https://img.shields.io/static/v1?label=dependencies&message=0&color=111)](#how-it-works)
-[![Claude Code](https://img.shields.io/static/v1?label=Claude%20Code&message=plugin&color=D97757)](https://code.claude.com/docs/en/overview)
-[![Mistral Vibe](https://img.shields.io/static/v1?label=Mistral%20Vibe&message=skill&color=FF8000)](docs/vibe.md)
-[![Codex](https://img.shields.io/static/v1?label=Codex&message=plugin&color=111)](docs/codex.md)
+[![Current release](docs/images/badges/version-0.1.0.svg)](CHANGELOG.md)
+[![Tests run on Linux and Windows](docs/images/badges/tests.svg)](https://github.com/juleshrd/dbplan/actions/workflows/test.yml)
+[![MIT licensed](docs/images/badges/license.svg)](LICENSE)
+[![Node.js 18 or later](docs/images/badges/node.svg)](https://nodejs.org)
+[![No runtime dependencies](docs/images/badges/dependencies.svg)](#how-it-works)
+[![Claude Code](docs/images/badges/claude-code.svg)](https://code.claude.com/docs/en/overview)
+[![Mistral Vibe](docs/images/badges/vibe.svg)](docs/vibe.md)
+[![Codex](docs/images/badges/codex.svg)](docs/codex.md)
 
 **[Install](#install)** · [Features](#features) · [Quick start](#quick-start) · [Screenshots](#see-it-in-action) · [Docs](docs/README.md) · [How it works](#how-it-works) · [FAQ](#faq)
 
