@@ -3,6 +3,8 @@
 // Checks:
 //   - every relative link and image in README.md and docs/*.md exists
 //     (missing images fail the test like any other missing file);
+//   - every picture in docs/images is used in README.md or docs/*.md,
+//     and every picture is within its size limit;
 //   - every script, option and check id named in the docs exists in the code,
 //     and every check id in the code is documented;
 //   - versions agree (README badge, package.json, both plugin.json files,
@@ -11,7 +13,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -80,6 +82,56 @@ test('every relative link and image exists', () => {
     }
   }
   assert.deepEqual(missing, [], 'every relative link and image must exist');
+});
+
+// ---------------------------------------------------------------------------
+// every picture in docs/images is used, and within its size limit
+// ---------------------------------------------------------------------------
+
+function docsImages() {
+  return readdirSync(join(DOCS, 'images')).filter((f) => /\.(png|gif)$/i.test(f)).sort();
+}
+
+// every image url referenced in README.md or docs/*.md, as a repo-relative path
+function referencedImages() {
+  const used = new Set();
+  for (const file of markdownFiles()) {
+    const text = readText(file);
+    const dir = dirname(file);
+    for (const { url } of extractLinks(text, file)) {
+      if (isExternal(url)) continue;
+      const path = url.split('#')[0];
+      if (!path) continue;
+      let rel = resolve(dir, path).replace(REPO, '').replace(/\\/g, '/');
+      if (rel.startsWith('/')) rel = rel.slice(1);
+      used.add(rel);
+    }
+  }
+  return used;
+}
+
+test('every picture in docs/images is used in the docs', () => {
+  const used = referencedImages();
+  const unused = [];
+  for (const f of docsImages()) {
+    const rel = `docs/images/${f}`;
+    if (!used.has(rel)) unused.push(rel);
+  }
+  assert.deepEqual(unused, [], 'every picture in docs/images must be referenced in README.md or docs/*.md');
+});
+
+test('pictures are within their size limits', () => {
+  const PNG_MAX = 500 * 1024;          // stills: 500 KB
+  const DEMO_GIF_MAX = 6 * 1024 * 1024; // the big demo.gif: 6 MB
+  const GIF_MAX = 4 * 1024 * 1024;      // the other gifs: 4 MB
+  const problems = [];
+  for (const f of docsImages()) {
+    const size = statSync(join(DOCS, 'images', f)).size;
+    if (f.endsWith('.png') && size > PNG_MAX) problems.push(`${f}: ${size} bytes exceeds 500 KB`);
+    else if (f === 'demo.gif' && size > DEMO_GIF_MAX) problems.push(`${f}: ${size} bytes exceeds 6 MB`);
+    else if (f.endsWith('.gif') && f !== 'demo.gif' && size > GIF_MAX) problems.push(`${f}: ${size} bytes exceeds 4 MB`);
+  }
+  assert.deepEqual(problems, [], 'pictures must be within their size limits');
 });
 
 // ---------------------------------------------------------------------------

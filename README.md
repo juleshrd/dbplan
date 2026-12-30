@@ -25,7 +25,10 @@ Point it at a project and your AI (Claude, Codex or Mistral Vibe) reads the sche
 </div>
 
 <p align="center">
-  <img src="docs/images/overview.png" alt="The dbplan map of Brewline, a coffee subscription app: five areas of tables connected by relation lines, with a Health count and an Ask bar" width="100%">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/overview.png">
+    <img src="docs/images/demo.gif" alt="The dbplan map of Brewline in motion: the overview of five areas, opening Orders and payments, the Orders details panel, what breaks if the table changes, the Health findings, and back to the overview" width="100%">
+  </picture>
 </p>
 
 ## Why dbplan?
@@ -143,12 +146,28 @@ A real finding from the demo map, with the fix request it carries:
 </tr>
 <tr>
 <td valign="top">
-<img src="docs/images/journey.png" alt="A guided journey, Someone buys coffee, stepping through the tables involved with a note at each stop">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/images/journey.png">
+<img src="docs/images/journey.gif" alt="A guided journey, Someone buys coffee, stepping through three tables with a note at each stop">
+</picture>
 <p><b>Journeys.</b> A guided walk through a real path in the data, with a note at each stop.</p>
 </td>
 <td valign="top">
-<img src="docs/images/ask.png" alt="An answer from the Ask bar: a written reply plus the tables involved, shown as a mini-map">
-<p><b>Ask the map.</b> A question answered in words, with the tables involved shown as a mini-map.</p>
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="docs/images/ask.png">
+<img src="docs/images/ask.gif" alt="Typing a question in the Ask bar and getting a written answer, with the tables involved lit up on the map">
+</picture>
+<p><b>Ask the map.</b> A question answered in words, with the tables involved lit up on the map. Waiting time cut.</p>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/images/recent.png" alt="The Recent work board: the changed tables on one board with green Changed and New tags, and a note on each change">
+<p><b>Recent work.</b> The tables your AI just changed, each with a note on what the change was for.</p>
+</td>
+<td valign="top">
+<img src="docs/images/dark.png" alt="The same overview in the dark blueprint theme">
+<p><b>Two themes.</b> The same map in the dark blueprint theme, easy on the eyes at night.</p>
 </td>
 </tr>
 </table>

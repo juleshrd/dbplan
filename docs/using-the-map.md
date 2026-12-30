@@ -21,7 +21,12 @@ Below a zoom of about 0.5 the cards collapse to names only, keeping the overview
 ## Views
 
 - **Overview** (when the database has more than one area): each area is a room on a floor plan. The number on a line between two rooms counts the links between them. Click a table name inside a room to open that area with the table selected.
+
+  <img src="images/overview.png" alt="The overview: five area rooms on a floor plan, joined by lines that count the links between them" width="720">
+
 - **Area view**: the tables of one area, with the tables from other areas that point at them on the left and the ones they point at on the right.
+
+  <img src="images/area.png" alt="Inside one area: its tables in the middle, tables from other areas that point at them on the left and on the right" width="720">
 - **All tables**: every table on one board, whatever its area. The lines between tables stay faint and quiet until you select a table or rest the pointer on a card: then only that table's own lines are drawn in full ink, routed around the cards, and every other line fades back.
 - **Recent work**: appears when there is recent work to show. The changed tables on one board, with what was asked and a note on each.
 
@@ -38,6 +43,8 @@ The browser address tracks your position, so any view can be bookmarked or linke
 - **A small badge** when the table has health findings.
 
 In **Developer** mode the cards show real table and column names and column types instead of plain labels. The constraint words move to the details panel and to each row's tooltip.
+
+<img src="images/developer.png" alt="The Orders and payments area in Developer mode: real table and column names with column types" width="720">
 
 Rest the pointer on a card to see its real name, area and defining file; rest it on a line to see what the link carries.
 
@@ -113,3 +120,5 @@ The AI that answers is read-only: it can read files and run dbplan's lookup scri
 ## Touch screens
 
 On a phone or tablet: one finger drags, two fingers pinch to zoom, a tap opens a card's details in the panel. The top bar wraps; buttons shrink to icons, and the menu button holds the same actions.
+
+<img src="images/phone.png" alt="The map on a phone: the top bar collapses to a menu button and the areas stack in one column" width="240">
