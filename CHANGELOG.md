@@ -4,14 +4,16 @@ All notable changes to dbplan are listed here, in plain language. Versions follo
 
 ## Unreleased
 
-- Documentation: README and guides rewritten in dbplan's own words (checked against the Floorplan reference with a word-overlap script); comparison table shortened to four rows of checkable facts; features list now has eight cells, adding Ask the map and Who can access what; a real demo finding with its fix request is quoted in the README.
-- Removed the claim that missing code-usage links can be added by asking the AI: notes.json has no such field, and usage is rebuilt from the code on every scan.
-- Live-database docs now state what was tested against real servers: Postgres against a real PostgreSQL 19 server (via `DBPLAN_TEST_PG`), SQLite for real, MySQL only against a stand-in client. `DBPLAN_TEST_PG` is explained in the development guide.
-- Fixed `DBPLAN_VERSION` in `plan.mjs` (was 0.4.0, now 0.1.0 to match the manifests); `docs.test.mjs` now fails on any version mismatch and on missing images.
-- `supply-chain.test.mjs` now also covers the dev tools in `demo/`, with one documented exception for `demo/make.mjs`'s computed import of `render.mjs`.
-- Documentation: README, guides, contributing, security policy, issue and pull request templates, CI workflows.
-- Tests: `supply-chain.test.mjs` (what the plugin can do stays what the docs say) and `docs.test.mjs` (links, images, names and versions in the docs match the code).
+## 0.1.0 (2026-12-30)
 
-## 0.1.0 (2026-01-15)
+First release.
 
-- First release. dbplan reads SQL migrations, Prisma and Drizzle schemas plus the code that uses the tables, and builds an interactive, plain-English map of the database: areas, table and column descriptions, health checks, code usage, recent work, journeys, a tour, an Ask bar, and an opt-in read-only comparison with the live database.
+- Reads your schema sources: SQL migrations (Supabase, Prisma, Drizzle, Flyway, golang-migrate, dbmate, goose and more) and Prisma or Drizzle schemas, for PostgreSQL, MySQL and SQLite.
+- Builds an interactive map in your browser: tables grouped into areas, every table and column named in plain English, plus guided journeys and a Start here tour.
+- Runs health checks that flag risky shapes: row level security off, policies open to everyone, money stored as a float, foreign keys without an index.
+- Shows code usage: which files read or write which tables, found through SQL strings, Supabase, Prisma, Drizzle and Knex calls.
+- Marks recent work: the tables your AI just changed, each with a note on what the change was for.
+- Answers questions in the Ask bar, with the tables involved highlighted on the map. Runs in Claude Code, Codex and Mistral Vibe.
+- Compares the map with your live database, only when you ask and strictly read-only. Postgres is tested against a real server and SQLite is read for real; MySQL has only been tested against a stand-in client, not a real server.
+- Exports the map as one HTML file for sharing.
+- Tested on Linux and Windows on every push, on Node 18, 20 and 22.
