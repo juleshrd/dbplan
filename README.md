@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.png">
-  <img src="docs/images/logo-light.png" alt="dbplan logo" height="88">
-</picture>
+<img src="docs/images/logo.png" alt="dbplan logo" height="88">
 
 # dbplan
 
@@ -25,10 +22,7 @@ Point it at a project and your AI (Claude, Codex or Mistral Vibe) reads the sche
 </div>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/overview.png">
-    <img src="docs/images/demo.gif" alt="The dbplan map of Brewline in motion: the overview of five areas, opening Orders and payments, the Orders details panel, what breaks if the table changes, the Health findings, and back to the overview" width="100%">
-  </picture>
+  <img src="docs/images/demo.gif" alt="The dbplan map of Brewline in motion: the overview of five areas, opening Orders and payments, the Orders details panel, what breaks if the table changes, the Health findings, and back to the overview" width="100%">
 </p>
 
 ## Why dbplan?
@@ -146,17 +140,11 @@ A real finding from the demo map, with the fix request it carries:
 </tr>
 <tr>
 <td valign="top">
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/images/journey.png">
 <img src="docs/images/journey.gif" alt="A guided journey, Someone buys coffee, stepping through three tables with a note at each stop">
-</picture>
 <p><b>Journeys.</b> A guided walk through a real path in the data, with a note at each stop.</p>
 </td>
 <td valign="top">
-<picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/images/ask.png">
 <img src="docs/images/ask.gif" alt="Typing a question in the Ask bar and getting a written answer, with the tables involved lit up on the map">
-</picture>
 <p><b>Ask the map.</b> A question answered in words, with the tables involved lit up on the map. Waiting time cut.</p>
 </td>
 </tr>
