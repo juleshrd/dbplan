@@ -5,6 +5,11 @@
 
 /* ---------------------------------------------------------------- helpers */
 
+/* The page as served, before the app mutates anything. The export is built
+   from this pristine copy, so every element the app looks up is still
+   there; only the ask bar, the tour offer and the token are removed. */
+const pristineHTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const SVGNS = 'http://www.w3.org/2000/svg';
 
@@ -57,25 +62,66 @@ function fallbackCopy(text, done) {
 function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 function low(s) { return s ? s.charAt(0).toLowerCase() + s.slice(1) : s; }
 
+/* The right indefinite article for a word: "an address", "a customer". */
+function article(word) {
+  return /^[aeiou]/i.test(String(word)) ? 'an ' : 'a ';
+}
+
+/* Irregular plurals and uncountable words, so the panel sentences stay
+   grammatical: "person" becomes "people", "people" and "news" are left
+   alone, "status" becomes "statuses". */
+const IRREGULAR_PLURAL = { person: 'people', man: 'men', woman: 'women', child: 'children', mouse: 'mice', goose: 'geese', tooth: 'teeth', foot: 'feet' };
+const IRREGULAR_SINGULAR = { people: 'person', men: 'man', women: 'woman', children: 'child', mice: 'mouse', geese: 'goose', teeth: 'tooth', feet: 'foot' };
+const UNCOUNTABLE = new Set(['news', 'series', 'species', 'information', 'equipment', 'money', 'mail']);
+
+function keepCase(replacement, original) {
+  return original.charAt(0) === original.charAt(0).toUpperCase()
+    ? replacement.charAt(0).toUpperCase() + replacement.slice(1)
+    : replacement;
+}
+
 function singular(w) {
   const parts = String(w).split(' ');
-  let s = parts[parts.length - 1];
-  if (/sses$/i.test(s)) s = s.slice(0, -2);
+  const i = parts.length - 1;
+  let s = parts[i];
+  const lower = s.toLowerCase();
+  if (IRREGULAR_SINGULAR[lower]) s = keepCase(IRREGULAR_SINGULAR[lower], s);
+  else if (IRREGULAR_PLURAL[lower] || UNCOUNTABLE.has(lower)) { /* singular already */ }
+  else if (/sses$/i.test(s)) s = s.slice(0, -2);
   else if (/ies$/i.test(s) && s.length > 3) s = s.slice(0, -3) + 'y';
   else if (/(x|z|ch|sh)es$/i.test(s)) s = s.slice(0, -2);
-  else if (/s$/i.test(s) && !/ss$/i.test(s) && !/us$/i.test(s) && !/is$/i.test(s)) s = s.slice(0, -1);
-  parts[parts.length - 1] = s;
+  else if (/s$/i.test(s) && s.length > 3 && !/(ss|us|is)$/i.test(s)) s = s.slice(0, -1);
+  parts[i] = s;
   return parts.join(' ');
 }
+
+/* Words that are already plural are left alone ("orders" stays "orders",
+   never "orderses"); the regular rules cover y/ies, s/x/ch/sh endings and
+   words like "status". */
 function plural(w) {
   const parts = String(w).split(' ');
-  let p = parts[parts.length - 1];
-  if (/[^aeiou]y$/i.test(p)) p = p.slice(0, -1) + 'ies';
+  const i = parts.length - 1;
+  let p = parts[i];
+  const lower = p.toLowerCase();
+  if (IRREGULAR_PLURAL[lower]) p = keepCase(IRREGULAR_PLURAL[lower], p);
+  else if (IRREGULAR_SINGULAR[lower] || UNCOUNTABLE.has(lower)) { /* plural already */ }
+  else if (/s$/i.test(p) && p.length > 3 && !/(ss|us|is)$/i.test(p)) { /* plural already */ }
+  else if (/[^aeiou]y$/i.test(p)) p = p.slice(0, -1) + 'ies';
   else if (/(s|x|z|ch|sh)$/i.test(p)) p = p + 'es';
   else p = p + 's';
-  parts[parts.length - 1] = p;
+  parts[i] = p;
   return parts.join(' ');
 }
+/* Does a relation label read as an active-voice verb phrase ("signs in
+   with", "belongs to", "is a bag of") rather than a passive one
+   ("placed by", "held by")? Active labels join the sentence without
+   "is": "Each customer signs in with one sign-in account". */
+function labelIsActive(verb) {
+  const w = String(verb).split(' ')[0].toLowerCase();
+  if (w === 'is') return true;
+  return /s$/.test(w) && !/(ss|us|is)$/.test(w);
+}
+
 function humanize(name) {
   const s = String(name).replace(/^.*\./, '').replace(/[_-]+/g, ' ');
   return cap(s);
@@ -166,7 +212,7 @@ function defaultView() {
 const state = {
   view: { kind: 'init', area: null },
   sel: null,
-  selArea: null,
+  hoverId: null,
   mode: store.get('dbplan.mode', 'simple') === 'developer' ? 'developer' : 'simple',
   panel: null,
   impact: null,
@@ -174,10 +220,12 @@ const state = {
   dismissed: new Set(),
   player: null,
   callouts: [],
+  calloutBoxes: [],
   ask: { history: [], busy: false, tables: [], available: false, lastQuestion: '', ctrl: null },
   search: { items: [], active: 0 },
   transform: { x: 0, y: 0, k: 1 },
   autoFit: true,
+  compact: false,
   layout: null,
   renderSeq: 0,
 };
@@ -217,7 +265,12 @@ function navigate(fn) {
   const before = state.view.kind + '/' + state.view.area;
   fn(state);
   const after = state.view.kind + '/' + state.view.area;
-  if (before !== after) { state.autoFit = true; state.impact = null; state.callouts = []; }
+  if (before !== after) {
+    state.autoFit = true;
+    state.impact = null;
+    state.callouts = [];
+    state.compact = false;
+  }
   const h = hashFor();
   if (location.hash !== h) { suppressHash = true; location.hash = h; }
   renderAll();
@@ -227,23 +280,30 @@ function applyHash() {
   const parsed = parseHash();
   const viewChanged = parsed.view.kind !== state.view.kind || parsed.view.area !== state.view.area;
   const selChanged = parsed.sel !== state.sel;
+  const hadTablePanel = !!(state.panel && state.panel.kind === 'table');
   state.view = parsed.view;
   state.sel = parsed.sel;
+  // the hash is the single source of truth: a selection opens its panel
+  if (parsed.sel) state.panel = { kind: 'table', id: parsed.sel };
+  else if (hadTablePanel) state.panel = null;
+  const hasTablePanel = !!(state.panel && state.panel.kind === 'table');
   if (viewChanged) {
     state.autoFit = true;
     state.impact = null;
     state.callouts = [];
-    if (state.panel && state.panel.kind === 'table') state.panel = state.sel ? { kind: 'table', id: state.sel } : null;
+    state.compact = false;
     renderAll();
-    return;
+    afterPanelToggle();
+    return true;
   }
-  if (selChanged) {
-    if (state.panel && state.panel.kind === 'table') state.panel = state.sel ? { kind: 'table', id: state.sel } : null;
+  if (selChanged || hadTablePanel !== hasTablePanel) {
     applyHighlight();
     renderPanel();
     renderBreadcrumb();
     renderCallouts();
+    afterPanelToggle();
   }
+  return false;
 }
 
 window.addEventListener('hashchange', () => {
@@ -279,6 +339,30 @@ function setMode(mode, persist = true) {
 
 /* ---------------------------------------------------------------- transform: pan and zoom */
 
+/* Room outline rects in layer coordinates, registered by drawEdges. */
+let outlineRects = [];
+
+/* Snaps every room outline to the device pixel grid for the current
+   transform: a 1.5px stroke stays exactly 1.5px and crisp at any zoom,
+   instead of blurring or doubling on fractional pixels. */
+function snapOutlines() {
+  if (!outlineRects.length) return;
+  const t = state.transform;
+  const dpr = window.devicePixelRatio || 1;
+  // a stroke is crispest centred on a half device pixel
+  const snap = (v) => (Math.round(v * dpr - 0.5) + 0.5) / dpr;
+  for (const r of outlineRects) {
+    const x0 = snap(t.x + r.x * t.k);
+    const y0 = snap(t.y + r.y * t.k);
+    const x1 = snap(t.x + (r.x + r.w) * t.k);
+    const y1 = snap(t.y + (r.y + r.h) * t.k);
+    r.el.setAttribute('x', (x0 - t.x) / t.k);
+    r.el.setAttribute('y', (y0 - t.y) / t.k);
+    r.el.setAttribute('width', Math.max(0, (x1 - x0) / t.k));
+    r.el.setAttribute('height', Math.max(0, (y1 - y0) / t.k));
+  }
+}
+
 function applyTransform(anim) {
   const t = state.transform;
   layer.style.transform = 'translate(' + t.x + 'px, ' + t.y + 'px) scale(' + t.k + ')';
@@ -287,6 +371,7 @@ function applyTransform(anim) {
   canvas.style.backgroundPosition = t.x + 'px ' + t.y + 'px';
   // below this spacing the dots read as noise, not paper
   canvas.style.backgroundImage = grid < 6 ? 'none' : '';
+  snapOutlines();
   if (anim) {
     layer.classList.add('anim');
     clearTimeout(animTimer);
@@ -304,6 +389,7 @@ function zoomAt(px, py, factor, anim) {
   t.y = py - (py - t.y) * (k2 / t.k);
   t.k = k2;
   applyTransform(anim);
+  userZoomChanged();
 }
 
 function panBy(dx, dy) {
@@ -312,16 +398,144 @@ function panBy(dx, dy) {
   applyTransform(false);
 }
 
-function fitView(anim) {
+function isTouchLayout() {
+  try { return window.matchMedia('(pointer: coarse), (max-width: 720px)').matches; }
+  catch (e) { return canvas.clientWidth <= 720; }
+}
+
+/* The part of the canvas not covered by floating controls: the bottom
+   stack (tour offer, player, ask bar), on phones the top band with the
+   view switch and the Fit button, and on wide screens the right edge,
+   which keeps clear of the zoom buttons. */
+function freeRect() {
+  const r = { x: 0, y: 0, w: canvas.clientWidth, h: canvas.clientHeight };
+  const stack = $('#bottom-stack');
+  if (stack) {
+    const sh = stack.offsetHeight;
+    if (sh > 0) r.h -= sh + 16 + 14;
+  }
+  if (isTouchLayout()) {
+    r.y += 112;
+    r.h -= 112;
+  } else {
+    const zoom = $('#zoom-controls');
+    if (zoom && zoom.offsetWidth) r.w -= zoom.offsetWidth + 24;
+  }
+  if (r.w < 60) r.w = 60;
+  if (r.h < 60) r.h = 60;
+  return r;
+}
+
+/* Compact cards when the zoom is low. Hysteresis around 0.55 so a fit
+   cannot flip back and forth. A fit only ever switches INTO compact (a
+   fit is a zoomed-out action); leaving compact happens on manual zoom,
+   which never re-fits, so the two cannot feed each other. */
+const COMPACT_ENTER = 0.5;
+const COMPACT_EXIT = 0.62;
+let compactTimer = null;
+
+function viewHasCards() {
+  const k = state.view.kind;
+  return k === 'all' || k === 'area' || k === 'recent';
+}
+
+function userZoomChanged() {
+  if (!state.layout || !viewHasCards()) return;
+  const k = state.transform.k;
+  const want = state.compact ? k <= COMPACT_EXIT : k < COMPACT_ENTER;
+  if (want === state.compact) return;
+  state.compact = want;
+  layer.classList.toggle('compact', want);
+  clearTimeout(compactTimer);
+  compactTimer = setTimeout(() => {
+    // re-lay out with the new card sizes, keeping the view centre still
+    const f = freeRect();
+    const t = state.transform;
+    const cx = (f.x + f.w / 2 - t.x) / t.k;
+    const cy = (f.y + f.h / 2 - t.y) / t.k;
+    renderCanvas().then(() => {
+      const t2 = state.transform;
+      t2.x = f.x + f.w / 2 - cx * t2.k;
+      t2.y = f.y + f.h / 2 - cy * t2.k;
+      applyTransform(true);
+    });
+  }, 140);
+}
+
+async function fitView(anim) {
   const L = state.layout;
   if (!L || !L.w || !L.h) return;
-  const vw = canvas.clientWidth;
-  const vh = canvas.clientHeight;
-  if (!vw || !vh) return;
-  const minK = vw < 720 ? 0.3 : 0.1;
-  const k = clamp(Math.min((vw - 96) / L.w, (vh - 96) / L.h), minK, 1.1);
-  state.transform = { x: (vw - L.w * k) / 2, y: (vh - L.h * k) / 2, k };
+  const f = freeRect();
+  const pad = 20;
+  const bw = L.cw || L.w;
+  const bh = L.ch || L.h;
+  const bx = L.cx || 0;
+  const by = L.cy || 0;
+  // a fit never yields an empty view: without content there is nothing to do
+  if (!bw || !bh) return;
+  const fitK = Math.min((f.w - 2 * pad) / bw, (f.h - 2 * pad) / bh);
+  const phoneOverview = isTouchLayout() && state.view.kind === 'overview';
+  let k = clamp(fitK, 0.05, 1.15);
+  if (phoneOverview) {
+    // phones fit the width, never below 0.8, and start at the top
+    k = clamp((f.w - 2 * pad) / bw, 0.8, 1.15);
+  } else if (state.view.kind === 'area' && k < 0.6) {
+    // an area never fits below 0.6: start there from the top left, pan
+    k = 0.6;
+  }
+  if (!state.compact && viewHasCards() && k < COMPACT_ENTER && state.view.kind !== 'area') {
+    state.compact = true;
+    layer.classList.add('compact');
+    await renderCanvas();
+    return;
+  }
+  let x;
+  let y;
+  if (phoneOverview) {
+    x = f.x + (f.w - bw * k) / 2 - bx * k;
+    y = f.y + pad - by * k;
+  } else if (state.view.kind === 'area' && fitK < 0.6) {
+    x = f.x + pad - bx * k;
+    y = f.y + pad - by * k;
+  } else {
+    x = f.x + (f.w - bw * k) / 2 - bx * k;
+    y = f.y + (f.h - bh * k) / 2 - by * k;
+  }
+  state.transform = { x, y, k };
   applyTransform(anim);
+}
+
+/* Pan the smallest amount that brings the selection back into the free
+   space, so an open panel never hides what is selected. */
+function ensureVisible(anim) {
+  const L = state.layout;
+  if (!L || !state.sel) return;
+  const p = L.positions.get('n:' + state.sel);
+  if (!p) return;
+  const f = freeRect();
+  const t = state.transform;
+  const m = 20;
+  const x0 = t.x + p.x * t.k;
+  const y0 = t.y + p.y * t.k;
+  const x1 = x0 + p.w * t.k;
+  const y1 = y0 + p.h * t.k;
+  let dx = 0;
+  let dy = 0;
+  if (x0 < f.x + m) dx = f.x + m - x0;
+  else if (x1 > f.x + f.w - m) dx = f.x + f.w - m - x1;
+  if (y0 < f.y + m) dy = f.y + m - y0;
+  else if (y1 > f.y + f.h - m) dy = f.y + f.h - m - y1;
+  if (dx || dy) {
+    t.x += dx;
+    t.y += dy;
+    applyTransform(anim);
+  }
+}
+
+function afterPanelToggle() {
+  if (!ready || !state.layout) return;
+  if (state.autoFit) fitView(true);
+  else ensureVisible(true);
 }
 
 function centerOnTable(id) {
@@ -329,15 +543,15 @@ function centerOnTable(id) {
   if (!L) return;
   const p = L.positions.get('n:' + id);
   if (!p) return;
-  const vw = canvas.clientWidth;
-  const vh = canvas.clientHeight;
+  const f = freeRect();
   const k = clamp(Math.max(state.transform.k, 0.85), 0.1, 1.3);
   state.transform = {
-    x: vw / 2 - (p.x + p.w / 2) * k,
-    y: vh / 2 - (p.y + Math.min(p.h, 200) / 2) * k,
+    x: f.x + f.w / 2 - (p.x + p.w / 2) * k,
+    y: f.y + f.h / 2 - (p.y + Math.min(p.h, 200) / 2) * k,
     k,
   };
   applyTransform(true);
+  userZoomChanged();
 }
 
 /* pointer pan and pinch */
@@ -405,6 +619,30 @@ $('#zoom-out').addEventListener('click', () => { state.autoFit = false; zoomAt(c
 $('#zoom-fit').addEventListener('click', () => { state.autoFit = true; fitView(true); });
 
 window.addEventListener('resize', debounce(() => { if (state.autoFit) fitView(false); }, 150));
+
+/* The canvas also changes size when a side panel opens or closes, without
+   a window resize. Re-fit (or keep the selection visible) on every change. */
+let lastCW = 0;
+let lastCH = 0;
+function watchCanvas() {
+  lastCW = canvas.clientWidth;
+  lastCH = canvas.clientHeight;
+  if (typeof ResizeObserver !== 'function') return;
+  const ro = new ResizeObserver(debounce(() => {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w === lastCW && h === lastCH) return;
+    lastCW = w;
+    lastCH = h;
+    if (!ready) return;
+    if (state.autoFit) {
+      // the overview packs rooms for the space available, so it re-packs
+      if (state.view.kind === 'overview') renderCanvas();
+      else fitView(false);
+    } else ensureVisible(false);
+  }, 150));
+  ro.observe(canvas);
+}
 
 /* ---------------------------------------------------------------- view spec */
 
@@ -483,19 +721,28 @@ function tableCard(t, opts) {
       for (const c of shown) {
         const row = el('div', 'card-col');
         const isPk = pk.has(c.name) || c.primaryKey;
+        const dev = state.mode === 'developer';
+        // one line per column: a fixed 16px marker column, then the text
+        // cut with an ellipsis; the constraint words live in the panel
+        // and in this tooltip, on the card the marker is enough
+        const mark = el('span', 'col-mark');
         const flag = el('span', 'col-flag ' + (isPk ? 'pk' : c.foreignKey ? 'fk' : c.unique ? 'uq' : 'none'));
         if (!isPk && !c.foreignKey && !c.unique) flag.style.visibility = 'hidden';
-        row.appendChild(flag);
-        if (state.mode === 'developer') {
-          const name = el('span', 'col-text', c.name);
-          name.style.fontFamily = 'var(--mono)';
-          name.style.fontSize = '12px';
-          row.appendChild(name);
+        mark.appendChild(flag);
+        row.appendChild(mark);
+        if (dev) {
+          row.appendChild(el('span', 'col-text mono', c.name));
           row.appendChild(el('span', 'col-type', c.type));
         } else {
           row.appendChild(el('span', 'col-text', c.description || humanize(c.name)));
         }
-        row.title = c.name + ' · ' + c.type;
+        const words = [];
+        if (isPk) words.push('primary key');
+        if (c.foreignKey) words.push('references ' + c.foreignKey.table);
+        if (!c.nullable) words.push('required');
+        if (c.unique) words.push('unique');
+        if (c.generated) words.push('generated');
+        row.title = c.name + ' · ' + c.type + (words.length ? ' · ' + words.join(', ') : '');
         list.appendChild(row);
       }
       card.appendChild(list);
@@ -538,44 +785,69 @@ function tableCard(t, opts) {
   if (!foot.childNodes.length) foot.appendChild(el('span', 'foot-item', (t.columns || []).length + ' columns'));
   card.appendChild(foot);
 
-  card.addEventListener('click', () => selectTable(t.id));
+  card.addEventListener('click', () => { rememberFocus(card); selectTable(t.id); });
   card.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectTable(t.id); }
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); rememberFocus(card); selectTable(t.id); }
+  });
+  // in the All tables view, resting the pointer on a card previews its
+  // lines (after a short delay, so sweeping the mouse does not flash)
+  card.addEventListener('pointerenter', (e) => {
+    if (e.pointerType !== 'touch') scheduleHover(t.id);
+  });
+  card.addEventListener('pointerleave', (e) => {
+    if (e.pointerType !== 'touch') clearHover();
   });
   return card;
 }
 
-function areaCard(a) {
-  const card = el('div', 'card area-card');
-  card.setAttribute('data-testid', 'area-card');
-  card.setAttribute('data-area', a.id);
-  card.tabIndex = 0;
-  card.setAttribute('role', 'button');
+/* Overview room: an area as a real room on the floor plan. Name and
+   one-line summary at the top, its tables by plain name, counts in the
+   foot. A table name opens the area with that table selected. */
+function oroomEl(a) {
+  const room = el('div', 'oroom');
+  room.setAttribute('data-testid', 'area-card');
+  room.setAttribute('data-area', a.id);
+  room.setAttribute('role', 'group');
   const ts = (a.tables || []).map(id => byId.get(id)).filter(Boolean);
   const af = ts.reduce((n, t) => n + activeFindings(t).length, 0);
   const high = ts.some(t => activeFindings(t).some(f => f.severity === 'high'));
   const med = ts.some(t => activeFindings(t).some(f => f.severity === 'medium'));
   const changed = ts.filter(t => t.recent).length;
-  card.setAttribute('aria-label', 'Area ' + a.name + ', ' + ts.length + ' tables'
-    + (af ? ', ' + af + ' issues' : '') + '. Press Enter to open the area.');
-  card.appendChild(el('span', 'card-label', a.name));
-  if (a.summary) card.appendChild(el('span', 'card-summary', a.summary));
-  const stats = el('div', 'area-stats');
-  stats.appendChild(el('span', null, ts.length + (ts.length === 1 ? ' table' : ' tables')));
-  if (af) stats.appendChild(el('span', high ? 'issues-high' : med ? 'issues-medium' : '', af + (af === 1 ? ' issue' : ' issues')));
-  if (changed) stats.appendChild(el('span', 'changed', changed + ' changed'));
-  card.appendChild(stats);
-  card.appendChild(el('div', 'area-open-hint', 'Double-click or press Enter to open'));
-  card.addEventListener('click', () => {
-    state.selArea = a.id;
-    openPanel({ kind: 'area', id: a.id });
-    applyHighlight();
-  });
-  card.addEventListener('dblclick', () => openArea(a.id));
-  card.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openArea(a.id); }
-  });
-  return card;
+  room.setAttribute('aria-label', 'Area ' + a.name + ', ' + ts.length + (ts.length === 1 ? ' table' : ' tables'));
+
+  const head = el('button', 'oroom-head');
+  head.type = 'button';
+  head.appendChild(el('span', 'oroom-name', a.name));
+  if (a.summary) head.appendChild(el('span', 'oroom-summary', a.summary));
+  head.addEventListener('click', () => openArea(a.id));
+  room.appendChild(head);
+
+  if (ts.length) {
+    const list = el('div', 'oroom-tables');
+    for (const t of ts.slice(0, 6)) {
+      const dev = state.mode === 'developer';
+      const b = el('button', 'oroom-table' + (dev ? ' mono' : ''), dev ? realName(t) : label(t));
+      b.type = 'button';
+      b.setAttribute('data-table', t.id);
+      b.title = dev ? label(t) : realName(t);
+      b.addEventListener('click', () => selectTable(t.id));
+      list.appendChild(b);
+    }
+    if (ts.length > 6) {
+      const more = el('button', 'oroom-table oroom-more', '+ ' + (ts.length - 6) + ' more');
+      more.type = 'button';
+      more.addEventListener('click', () => openArea(a.id));
+      list.appendChild(more);
+    }
+    room.appendChild(list);
+  }
+
+  const foot = el('div', 'oroom-foot');
+  foot.appendChild(el('span', null, ts.length + (ts.length === 1 ? ' table' : ' tables')));
+  if (af) foot.appendChild(el('span', high ? 'issues-high' : med ? 'issues-medium' : '', af + (af === 1 ? ' issue' : ' issues')));
+  if (changed) foot.appendChild(el('span', 'changed', changed + ' changed'));
+  room.appendChild(foot);
+  return room;
 }
 
 function roomLabelEl(room) {
@@ -611,9 +883,12 @@ function buildViewSpec() {
   };
 
   if (v.kind === 'overview') {
+    // on phones a room spans the width of the screen minus margins
+    const roomW = isTouchLayout() ? clamp(freeRect().w - 32, 280, 420) : 420;
     for (const a of areas) {
-      const card = areaCard(a);
-      const c = addCard('area:' + a.id, card, { w: 300, area: a.id });
+      const room = oroomEl(a);
+      room.style.width = roomW + 'px';
+      const c = addCard('area:' + a.id, room, { w: roomW, h: 200, area: a.id, oroom: true });
       spec.loose.push(c);
     }
     const agg = new Map();
@@ -627,7 +902,7 @@ function buildViewSpec() {
     for (const [key, n] of agg) {
       const parts = key.split('>');
       addEdge('e:area:' + key, 'area:' + parts[0], 'area:' + parts[1], null,
-        { label: n + (n === 1 ? ' link' : ' links'), alwaysLabel: true, aggFrom: parts[0], aggTo: parts[1] });
+        { label: String(n), title: n + (n === 1 ? ' link' : ' links'), alwaysLabel: true, quiet: true, avoidRooms: true, aggFrom: parts[0], aggTo: parts[1] });
     }
     return spec;
   }
@@ -659,17 +934,34 @@ function buildViewSpec() {
       room.children.push(addCard('n:' + t.id, card, { table: t.id }));
     }
     if (room.children.length) spec.rooms.push(room);
-    const ghostIds = new Set();
+    // linked tables of other areas: those that point here go in one neat
+    // column on the left, those pointed at in one column on the right
+    const leftIds = new Set();
+    const rightIds = new Set();
     for (const tid of (area.tables || [])) {
-      for (const r of (relsOut.get(tid) || [])) if (areaOfTable.get(r.to) !== v.area && byId.has(r.to)) ghostIds.add(r.to);
-      for (const r of (relsIn.get(tid) || [])) if (areaOfTable.get(r.from) !== v.area && byId.has(r.from)) ghostIds.add(r.from);
+      for (const r of (relsIn.get(tid) || [])) {
+        if (areaOfTable.get(r.from) !== v.area && byId.has(r.from)) leftIds.add(r.from);
+      }
     }
-    for (const gid of ghostIds) {
+    for (const tid of (area.tables || [])) {
+      for (const r of (relsOut.get(tid) || [])) {
+        if (areaOfTable.get(r.to) !== v.area && byId.has(r.to) && !leftIds.has(r.to)) rightIds.add(r.to);
+      }
+    }
+    const byLabel = (x, y) => label(byId.get(x)).localeCompare(label(byId.get(y)));
+    for (const gid of Array.from(leftIds).sort(byLabel)) {
       const t = byId.get(gid);
       const card = tableCard(t, { ghost: true });
-      const c = addCard('n:' + t.id, card, { table: t.id, ghost: true, w: 180 });
+      const c = addCard('n:' + t.id, card, { table: t.id, ghost: true, side: 'left', w: 180 });
       spec.loose.push(c);
     }
+    for (const gid of Array.from(rightIds).sort(byLabel)) {
+      const t = byId.get(gid);
+      const card = tableCard(t, { ghost: true });
+      const c = addCard('n:' + t.id, card, { table: t.id, ghost: true, side: 'right', w: 180 });
+      spec.loose.push(c);
+    }
+    const ghostIds = new Set(Array.from(leftIds).concat(Array.from(rightIds)));
     for (const r of relations) {
       const fromIn = areaOfTable.get(r.from) === v.area;
       const toIn = areaOfTable.get(r.to) === v.area;
@@ -722,36 +1014,860 @@ function edgeOpts(r) {
 
 const ELK_BASE = {
   'elk.algorithm': 'layered',
-  'elk.direction': 'RIGHT',
   'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
   'elk.edgeRouting': 'ORTHOGONAL',
-  'elk.spacing.nodeNode': '32',
-  'elk.layered.spacing.nodeNodeBetweenLayers': '64',
-  'elk.layered.spacing.edgeNodeBetweenLayers': '24',
-  'elk.padding': '[top=48,left=48,right=48,bottom=48]',
 };
-const ROOM_PADDING = '[top=76,left=28,right=28,bottom=28]';
+const ROOM_PADDING = '[top=76,left=24,right=24,bottom=24]';
+const ROOM_PADDING_COMPACT = '[top=54,left=18,right=18,bottom=18]';
+
+/* Tighter spacing in compact mode and generally: less empty space between
+   rooms than the first version had. */
+function elkSpacing() {
+  return state.compact ? {
+    'elk.padding': '[top=20,left=20,right=20,bottom=20]',
+    'elk.spacing.nodeNode': '18',
+    'elk.layered.spacing.nodeNodeBetweenLayers': '36',
+    'elk.layered.spacing.edgeNodeBetweenLayers': '14',
+  } : {
+    'elk.padding': '[top=32,left=32,right=32,bottom=32]',
+    'elk.spacing.nodeNode': '26',
+    'elk.layered.spacing.nodeNodeBetweenLayers': '56',
+    'elk.layered.spacing.edgeNodeBetweenLayers': '22',
+  };
+}
 
 let elk = null;
 try { if (typeof ELK === 'function') elk = new ELK(); } catch (e) { elk = null; }
 
-function buildElkGraph(spec) {
+function buildElkGraph(spec, optsOverride) {
   const children = [];
   for (const room of spec.rooms) {
     children.push({
       id: room.key,
-      layoutOptions: { 'elk.padding': ROOM_PADDING },
+      layoutOptions: {
+        'elk.padding': state.compact ? ROOM_PADDING_COMPACT : ROOM_PADDING,
+        'elk.spacing.nodeNode': state.compact ? '20' : '28',
+      },
       children: room.children.map(c => ({ id: c.key, width: c.w, height: c.h })),
     });
   }
   for (const c of spec.loose) children.push({ id: c.key, width: c.w, height: c.h });
-  const direction = canvas.clientWidth > 0 && canvas.clientWidth < 720 ? 'DOWN' : 'RIGHT';
+  // one room with its ghosts reads better in rows; many rooms read
+  // better side by side on wide screens
+  const direction = state.view.kind === 'area' || canvas.clientWidth < 720 ? 'DOWN' : 'RIGHT';
   return {
     id: 'root',
-    layoutOptions: Object.assign({}, ELK_BASE, { 'elk.direction': direction }),
+    layoutOptions: Object.assign({}, ELK_BASE, elkSpacing(), { 'elk.direction': direction }, optsOverride || {}),
     children,
     edges: spec.edges.map(e => ({ id: e.key, sources: [e.fromKey], targets: [e.toKey] })),
   };
+}
+
+/* Orders keys breadth-first from the best-connected one, so linked
+   things tend to sit near each other. */
+function bfsOrder(keys, edges) {
+  const adj = new Map();
+  for (const k of keys) adj.set(k, []);
+  for (const e of edges) {
+    if (!adj.has(e.fromKey) || !adj.has(e.toKey)) continue;
+    adj.get(e.fromKey).push(e.toKey);
+    adj.get(e.toKey).push(e.fromKey);
+  }
+  let root = keys[0];
+  let best = -1;
+  for (const k of keys) {
+    if (adj.get(k).length > best) { best = adj.get(k).length; root = k; }
+  }
+  const order = [];
+  const seen = new Set([root]);
+  const queue = [root];
+  while (queue.length) {
+    const n = queue.shift();
+    order.push(n);
+    for (const m of adj.get(n)) if (!seen.has(m)) { seen.add(m); queue.push(m); }
+  }
+  for (const k of keys) if (!seen.has(k)) order.push(k);
+  return order;
+}
+
+/* Packs items into rows that fill a target width, rows centred.
+   Returns placed positions and the total size. */
+function packItems(items, targetWidth, gap, pad) {
+  const rows = [];
+  let row = [];
+  let rowW = 0;
+  for (const it of items) {
+    const add = row.length ? gap + it.w : it.w;
+    if (row.length && rowW + add > targetWidth) { rows.push({ items: row, w: rowW }); row = []; rowW = 0; }
+    rowW += row.length ? gap + it.w : it.w;
+    row.push(it);
+  }
+  if (row.length) rows.push({ items: row, w: rowW });
+  if (!rows.length) return { placed: new Map(), width: 0, height: 0 };
+  const maxRowW = Math.max.apply(null, rows.map(r => r.w));
+  const placed = new Map();
+  let y = pad;
+  for (const r of rows) {
+    const rowH = Math.max.apply(null, r.items.map(c => c.h));
+    let x = pad + (maxRowW - r.w) / 2;
+    for (const c of r.items) {
+      placed.set(c.key, { x, y, w: c.w, h: c.h });
+      x += c.w + gap;
+    }
+    y += rowH + gap;
+  }
+  return { placed, width: maxRowW + 2 * pad, height: y - gap + pad };
+}
+
+/* Layout for the card views (area, all tables, recent): cards packed in
+   rows inside their rooms, rooms packed in rows on the root. Deterministic
+   and fast even with 150 tables; edges are routed afterwards. Returns an
+   ELK-shaped result without edge sections. */
+function packCardView(spec) {
+  const f = freeRect();
+  const gap = state.compact ? 24 : 44;
+  // the outer pad leaves room for ring lanes around the plan
+  const pad = 36;
+  const roomPadX = state.compact ? 24 : 32;
+  const roomPadTop = state.compact ? 54 : 76;
+  const roomPadBottom = state.compact ? 24 : 28;
+  const cardTarget = state.compact ? 560 : 600;
+  const keyRoom = new Map();
+  for (const room of spec.rooms) for (const c of room.children) keyRoom.set(c.key, room.key);
+  const roomEdges = spec.edges.map(e => ({
+    fromKey: keyRoom.get(e.fromKey) || e.fromKey,
+    toKey: keyRoom.get(e.toKey) || e.toKey,
+  }));
+  const roomKeys = spec.rooms.map(r => r.key);
+  const looseKeys = spec.loose.map(c => c.key);
+  const rootOrder = bfsOrder(roomKeys.concat(looseKeys), roomEdges);
+
+  const roomItems = new Map();
+  for (const room of spec.rooms) {
+    const order = bfsOrder(room.children.map(c => c.key), spec.edges);
+    const byKey = new Map(room.children.map(c => [c.key, c]));
+    const items = order.map(k => ({ key: k, w: byKey.get(k).w, h: byKey.get(k).h }));
+    const inner = packItems(items, cardTarget, gap, 0);
+    roomItems.set(room.key, {
+      key: room.key,
+      w: inner.width + 2 * roomPadX,
+      h: inner.height + roomPadTop + roomPadBottom,
+      inner,
+    });
+  }
+  const looseByKey = new Map(spec.loose.map(c => [c.key, c]));
+  const rootItems = rootOrder.map(k => {
+    if (roomItems.has(k)) { const r = roomItems.get(k); return { key: k, w: r.w, h: r.h }; }
+    const c = looseByKey.get(k);
+    return { key: k, w: c.w, h: c.h };
+  });
+  const root = packItems(rootItems, Math.max(320, f.w - 2 * pad), 32, pad);
+
+  const result = { width: root.width, height: root.height, children: [], edges: [] };
+  for (const k of rootOrder) {
+    const p = root.placed.get(k);
+    if (!p) continue;
+    if (roomItems.has(k)) {
+      const ri = roomItems.get(k);
+      const kids = [];
+      for (const [ck, cp] of ri.inner.placed) {
+        // child coordinates are relative to the room, like ELK's
+        kids.push({ id: ck, x: roomPadX + cp.x, y: roomPadTop + cp.y, width: cp.w, height: cp.h });
+      }
+      result.children.push({ id: k, x: p.x, y: p.y, width: p.w, height: p.h, children: kids });
+    } else {
+      result.children.push({ id: k, x: p.x, y: p.y, width: p.w, height: p.h });
+    }
+  }
+  return result;
+}
+
+/* Area view: the room's tables in a grid of 2 to 4 columns, the linked
+   tables of other areas in one neat column on the left (those that point
+   here) and one on the right (those pointed at). Several column counts
+   are tried and the arrangement with the largest fitted zoom wins, like
+   the overview does. Edges are routed afterwards by routeAllEdges. */
+function layoutAreaView(spec) {
+  const room = spec.rooms[0];
+  if (!room || !room.children.length) return packCardView(spec);
+  const f = freeRect();
+  const gap = state.compact ? 30 : 44;
+  const roomPadX = state.compact ? 24 : 32;
+  const roomPadTop = state.compact ? 54 : 76;
+  const roomPadBottom = state.compact ? 18 : 24;
+  const rootGap = 56;
+  const colGap = 14;
+  // linked tables tend to sit near each other
+  const order = bfsOrder(room.children.map(c => c.key), spec.edges);
+  const byKey = new Map(room.children.map(c => [c.key, c]));
+  const children = order.map(k => byKey.get(k));
+  const left = spec.loose.filter(c => c.side === 'left');
+  const right = spec.loose.filter(c => c.side === 'right');
+  const stackH = (list) => list.reduce((n, c) => n + c.h, 0) + Math.max(0, list.length - 1) * colGap;
+  const maxW = (list) => list.length ? Math.max.apply(null, list.map(c => c.w)) : 0;
+  const leftW = maxW(left);
+  const rightW = maxW(right);
+  let best = null;
+  let bestK = -1;
+  const n = children.length;
+  for (let cols = 2; cols <= 4; cols++) {
+    const c2 = Math.min(cols, Math.max(1, n));
+    const rows = [];
+    for (let i = 0; i < n; i += c2) rows.push(children.slice(i, i + c2));
+    const rowHs = rows.map(r => Math.max.apply(null, r.map(c => c.h)));
+    const rowWs = rows.map(r => r.reduce((s, c) => s + c.w, 0) + (r.length - 1) * gap);
+    const innerW = Math.max.apply(null, rowWs);
+    const innerH = rowHs.reduce((s, h) => s + h, 0) + (rows.length - 1) * gap;
+    const roomW = innerW + 2 * roomPadX;
+    const roomH = innerH + roomPadTop + roomPadBottom;
+    const totalW = leftW + (leftW ? rootGap : 0) + roomW + (rightW ? rootGap : 0) + rightW;
+    const totalH = Math.max(roomH, stackH(left), stackH(right));
+    const k = Math.min((f.w - 40) / totalW, (f.h - 40) / totalH);
+    if (k <= bestK) continue;
+    bestK = k;
+    const nodes = [];
+    let x = 0;
+    if (left.length) {
+      let y = (totalH - stackH(left)) / 2;
+      for (const c of left) {
+        nodes.push({ id: c.key, x, y, width: c.w, height: c.h });
+        y += c.h + colGap;
+      }
+      x += leftW + rootGap;
+    }
+    const roomX = x;
+    const kids = [];
+    let ry = roomPadTop;
+    for (let r = 0; r < rows.length; r++) {
+      let rx = roomPadX + (innerW - rowWs[r]) / 2;
+      for (const c of rows[r]) {
+        kids.push({ id: c.key, x: rx, y: ry, width: c.w, height: c.h });
+        rx += c.w + gap;
+      }
+      ry += rowHs[r] + gap;
+    }
+    nodes.push({ id: room.key, x: roomX, y: (totalH - roomH) / 2, width: roomW, height: roomH, children: kids });
+    x = roomX + roomW + (rightW ? rootGap : 0);
+    if (right.length) {
+      let y = (totalH - stackH(right)) / 2;
+      for (const c of right) {
+        nodes.push({ id: c.key, x, y, width: c.w, height: c.h });
+        y += c.h + colGap;
+      }
+    }
+    // a margin around the arrangement leaves room for ring lanes
+    const M = 36;
+    for (const n of nodes) { n.x += M; n.y += M; }
+    best = { width: totalW + 2 * M, height: totalH + 2 * M, children: nodes, edges: [] };
+  }
+  return best || packCardView(spec);
+}
+
+/* Bounding box of the drawn nodes of a layout result. */
+function contentBox(r) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const walk = (n) => {
+    if (n.width && n.height) {
+      minX = Math.min(minX, n.x || 0);
+      minY = Math.min(minY, n.y || 0);
+      maxX = Math.max(maxX, (n.x || 0) + n.width);
+      maxY = Math.max(maxY, (n.y || 0) + n.height);
+    }
+    for (const c of (n.children || [])) walk(c);
+  };
+  walk(r);
+  return minX < maxX ? { w: maxX - minX, h: maxY - minY } : { w: r.width, h: r.height };
+}
+
+/* Overview: try several settings (ELK layered with direction RIGHT and
+   DOWN, aspect ratio, layer wrapping, ELK rectpacking, and row packings
+   at several target widths) and keep the one whose fitted zoom is largest
+   for the space really available. ELK settings are only tried for small
+   plans, where they are fast; packings do not route edges, those are
+   routed afterwards by routeAllEdges. */
+async function bestOverviewLayout(spec) {
+  const f = freeRect();
+  const aspect = (f.w / Math.max(1, f.h)).toFixed(2);
+  const phone = isTouchLayout();
+  let best = null;
+  let bestK = -1;
+  const consider = (r) => {
+    if (!r || !r.width || !r.height) return;
+    const box = contentBox(r);
+    // phones fit the width and start at the top; wide screens fit both
+    const k = phone ? (f.w - 40) / box.w : Math.min((f.w - 40) / box.w, (f.h - 40) / box.h);
+    if (k > bestK) { bestK = k; best = r; }
+  };
+  const layered = {
+    'elk.algorithm': 'layered',
+    'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
+    'elk.edgeRouting': 'ORTHOGONAL',
+    'elk.padding': '[top=24,left=24,right=24,bottom=24]',
+    'elk.spacing.nodeNode': '64',
+    'elk.layered.spacing.nodeNodeBetweenLayers': '88',
+    'elk.layered.spacing.edgeNodeBetweenLayers': '20',
+  };
+  const tryElk = async (opts) => {
+    try { consider(await elk.layout(buildElkGraph(spec, opts))); } catch (e) { /* next setting */ }
+  };
+  // direction RIGHT and DOWN are always tried on small plans
+  if (elk && spec.loose.length <= 6) {
+    await tryElk(Object.assign({}, layered, { 'elk.direction': 'RIGHT' }));
+    await tryElk(Object.assign({}, layered, { 'elk.direction': 'DOWN' }));
+  }
+  // row packings at several target widths; the gap leaves corridors wide
+  // enough for the lines between rooms to each get their own track
+  const gap = 64;
+  const pad = 16;
+  const order = bfsOrder(spec.loose.map(c => c.key), spec.edges);
+  const byKey = new Map(spec.loose.map(c => [c.key, c]));
+  const items = order.map(k => ({ key: k, w: byKey.get(k).w, h: byKey.get(k).h }));
+  for (const factor of [1, 0.8, 0.62, 0.45]) {
+    const packed = packItems(items, Math.max(320, (f.w - 2 * pad) * factor), gap, pad);
+    if (!packed.placed.size) continue;
+    const children = [];
+    for (const [k, p] of packed.placed) {
+      const c = byKey.get(k);
+      children.push({ id: k, x: p.x, y: p.y, width: c.w, height: c.h });
+    }
+    consider({ width: packed.width, height: packed.height, children, edges: [] });
+  }
+  // aspect ratio and layer wrapping only when packing alone does not
+  // already fill the space, and only where ELK is fast (small plans)
+  if (elk && spec.loose.length <= 6 && bestK < 0.95) {
+    await tryElk(Object.assign({}, layered, { 'elk.direction': 'RIGHT', 'elk.aspectRatio': aspect }));
+    await tryElk(Object.assign({}, layered, { 'elk.direction': 'DOWN', 'elk.aspectRatio': aspect }));
+    await tryElk(Object.assign({}, layered, { 'elk.direction': 'RIGHT', 'elk.layered.wrapping.strategy': 'SINGLE_EDGE' }));
+    await tryElk(Object.assign({}, layered, { 'elk.direction': 'DOWN', 'elk.aspectRatio': aspect, 'elk.layered.wrapping.strategy': 'MULTI_EDGE' }));
+    // rectpacking packs too tightly: the corridors between rooms would be
+    // too narrow for the lines to each get their own track
+  }
+  return best;
+}
+
+/* ---------------------------------------------------------------- overview edge routing */
+
+/* Does the segment touch the rect? Liang-Barsky clip test. */
+function segRectHit(x1, y1, x2, y2, r) {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const p = [-dx, dx, -dy, dy];
+  const q = [x1 - r.x, r.x + r.w - x1, y1 - r.y, r.y + r.h - y1];
+  for (let i = 0; i < 4; i++) {
+    if (p[i] === 0) {
+      if (q[i] < 0) return false;
+    } else {
+      const t = q[i] / p[i];
+      if (p[i] < 0) {
+        if (t > t1) return false;
+        if (t > t0) t0 = t;
+      } else {
+        if (t < t0) return false;
+        if (t < t1) t1 = t;
+      }
+    }
+  }
+  return true;
+}
+
+/* Do two polylines share an exactly-collinear overlapping segment? */
+function polylinesOverlap(p, q) {
+  for (let i = 1; i < p.length; i++) {
+    for (let j = 1; j < q.length; j++) {
+      const a = p[i - 1], b = p[i], c = q[j - 1], d = q[j];
+      const ah = Math.abs(a.y - b.y) < 0.01, bh = Math.abs(c.y - d.y) < 0.01;
+      const av = Math.abs(a.x - b.x) < 0.01, bv = Math.abs(c.x - d.x) < 0.01;
+      if (ah && bh && Math.abs(a.y - c.y) < 1) {
+        if (Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) - Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x)) > 0.5) return true;
+      } else if (av && bv && Math.abs(a.x - c.x) < 1) {
+        if (Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) - Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y)) > 0.5) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/* Are two orthogonal segments within d of each other? Parallel segments
+   must keep their distance (each line gets its own track); perpendicular
+   segments may cross freely — crossing is fine, overlapping is not. */
+function segsNear(p1, p2, q1, q2, d) {
+  const h1 = Math.abs(p1.y - p2.y) < 0.01;
+  const h2 = Math.abs(q1.y - q2.y) < 0.01;
+  if (h1 && h2) {
+    if (Math.abs(p1.y - q1.y) >= d) return false;
+    return Math.max(Math.min(p1.x, p2.x), Math.min(q1.x, q2.x)) <= Math.min(Math.max(p1.x, p2.x), Math.max(q1.x, q2.x)) + d;
+  }
+  if (!h1 && !h2) {
+    if (Math.abs(p1.x - q1.x) >= d) return false;
+    return Math.max(Math.min(p1.y, p2.y), Math.min(q1.y, q2.y)) <= Math.min(Math.max(p1.y, p2.y), Math.max(q1.y, q2.y)) + d;
+  }
+  return false;
+}
+
+/* Midpoints of the gaps between every pair of rects that are disjoint on
+   the given axis. A track at such a midpoint may be free for part of its
+   length (rooms further along may block it); clear() verifies each
+   candidate against the real rooms, so offering more tracks is safe. */
+function gapMids(rects, axis) {
+  const iv = rects.map(r => (axis === 'y' ? [r.y, r.y + r.h] : [r.x, r.x + r.w]));
+  const mids = [];
+  for (let i = 0; i < iv.length; i++) {
+    for (let j = i + 1; j < iv.length; j++) {
+      const s1 = iv[i][0];
+      const e1 = iv[i][1];
+      const s2 = iv[j][0];
+      const e2 = iv[j][1];
+      let lo;
+      let hi;
+      if (e1 <= s2) { lo = e1; hi = s2; }
+      else if (e2 <= s1) { lo = e2; hi = s1; }
+      else continue;
+      if (hi - lo < 16) continue;
+      mids.push((lo + hi) / 2);
+    }
+  }
+  mids.sort((a, b) => a - b);
+  const out = [];
+  for (const m of mids) {
+    if (!out.length || m - out[out.length - 1] > 8) out.push(m);
+    if (out.length >= 60) break;
+  }
+  return out;
+}
+
+/* Orthogonal one-bend route between two rects, edge to edge, no clearance
+   checks. Used when the search budget is spent or no clear route exists.
+   It never starts inside a card: anchors sit on the facing borders. */
+function cheapRoute(a, b) {
+  const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
+  const bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+  const dx = bc.x - ac.x;
+  const dy = bc.y - ac.y;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const p0 = { x: dx > 0 ? a.x + a.w : a.x, y: ac.y };
+    const p1 = { x: dx > 0 ? b.x : b.x + b.w, y: bc.y };
+    const my = (p0.y + p1.y) / 2;
+    return [p0, { x: p0.x, y: my }, { x: p1.x, y: my }, p1];
+  }
+  const p0 = { x: ac.x, y: dy > 0 ? a.y + a.h : a.y };
+  const p1 = { x: bc.x, y: dy > 0 ? b.y : b.y + b.h };
+  const mx = (p0.x + p1.x) / 2;
+  return [p0, { x: mx, y: p0.y }, { x: mx, y: p1.y }, p1];
+}
+
+/* Routes one link between two rooms through the gaps of the packed plan:
+   orthogonal candidates only, shortest clear one wins. Rooms are opaque
+   paper, so a line may never cross a room, and lines keep their distance
+   from walls and from each other. previous holds already routed
+   polylines, so parallel links spread out instead of overlapping.
+   routeDeadline bounds the search; past it the best route so far wins. */
+let routeDeadline = 0;
+function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX, ringY, bias) {
+  const m = 8;
+  const inflate = (r, d) => ({ x: r.x - d, y: r.y - d, w: r.w + 2 * d, h: r.h + 2 * d });
+  const roomChecks = obstacles.map(o => inflate(o, m)).concat([inflate(a, 5), inflate(b, 5)]);
+  // boxes of the obstacle rects, computed once per call: candidate
+  // segments reject against them before the exact clip test
+  const roomBoxes = roomChecks.map(r => ({ r, minx: r.x, maxx: r.x + r.w, miny: r.y, maxy: r.y + r.h }));
+  // bounding boxes of the already routed lines' segments and endpoints,
+  // computed once per call: the candidate loops below reject against
+  // them instead of recomputing boxes for every candidate
+  const prevSegs = [];
+  const prevEnds = [];
+  for (const poly of previous) {
+    prevEnds.push(poly[0], poly[poly.length - 1]);
+    for (let j = 1; j < poly.length; j++) {
+      const q1 = poly[j - 1];
+      const q2 = poly[j];
+      prevSegs.push({
+        q1, q2,
+        minx: Math.min(q1.x, q2.x), maxx: Math.max(q1.x, q2.x),
+        miny: Math.min(q1.y, q2.y), maxy: Math.max(q1.y, q2.y),
+      });
+    }
+  }
+  // anchors sit on the walls, each with its outward normal. A route leaves
+  // every anchor perpendicular to the wall (a short stub), so it never runs
+  // along a wall and never starts inside a card. The stub length varies with
+  // the anchor position and is capped by the free distance to the next
+  // obstacle, so lines leaving the same wall do not share one exit lane.
+  const freeDist = (p, n) => {
+    let best = Infinity;
+    for (const rc of roomChecks) {
+      if (n.x === 1 && p.y > rc.y && p.y < rc.y + rc.h && rc.x >= p.x) best = Math.min(best, rc.x - p.x);
+      else if (n.x === -1 && p.y > rc.y && p.y < rc.y + rc.h && rc.x + rc.w <= p.x) best = Math.min(best, p.x - rc.x - rc.w);
+      else if (n.y === 1 && p.x > rc.x && p.x < rc.x + rc.w && rc.y >= p.y) best = Math.min(best, rc.y - p.y);
+      else if (n.y === -1 && p.x > rc.x && p.x < rc.x + rc.w && rc.y + rc.h <= p.y) best = Math.min(best, p.y - rc.y - rc.h);
+    }
+    return best;
+  };
+  const anchors = (r) => {
+    const out = [];
+    for (const f of [0.5, 0.28, 0.72, 0.14, 0.86, 0.38, 0.62]) {
+      const defs = [
+        { p: { x: r.x + r.w, y: r.y + r.h * f }, n: { x: 1, y: 0 } },
+        { p: { x: r.x, y: r.y + r.h * f }, n: { x: -1, y: 0 } },
+        { p: { x: r.x + r.w * f, y: r.y + r.h }, n: { x: 0, y: 1 } },
+        { p: { x: r.x + r.w * f, y: r.y }, n: { x: 0, y: -1 } },
+      ];
+      for (const d of defs) {
+        const want = 14 + Math.round(f * 26);
+        const dist = freeDist(d.p, d.n);
+        // stub lengths sit on the track grid, so exit lanes stay exactly
+        // trackGap apart; the cap keeps the stub just short of the next
+        // obstacle (freeDist already measures to its inflated edge)
+        const cap = isFinite(dist) ? Math.max(12, Math.floor((dist - 16) / trackGap) * trackGap) : Infinity;
+        const stub = Math.min(Math.max(12, Math.ceil(want / trackGap) * trackGap), cap);
+        // tangent along the wall, for the per-edge lane bias
+        const t = d.n.x ? { x: 0, y: 1 } : { x: 1, y: 0 };
+        out.push({ p: d.p, n: d.n, t, s: stub, cap, r });
+      }
+    }
+    return out;
+  };
+  const trim = (p, q, d) => {
+    const len = Math.hypot(q.x - p.x, q.y - p.y);
+    if (len < 0.01) return [p, q];
+    const t = Math.min(d, len * 0.45) / len;
+    return [{ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t }, q];
+  };
+  const clear = (pts, avoidPrev) => {
+    // longest segment first: most likely to hit something
+    const segs = [];
+    for (let i = 1; i < pts.length; i++) segs.push([pts[i - 1], pts[i], i]);
+    segs.sort((s, t) => Math.hypot(t[1].x - t[0].x, t[1].y - t[0].y) - Math.hypot(s[1].x - s[0].x, s[1].y - s[0].y));
+    for (const [p0, p1, i] of segs) {
+      let s = p0;
+      let e = p1;
+      // trim only enough to clear the endpoint's own 5px inflation, so
+      // stub-lane overlaps stay visible to the collision check
+      if (i === 1) { const t = trim(s, e, 6); s = t[0]; e = t[1]; }
+      if (i === pts.length - 1) { const t = trim(e, s, 6); e = t[0]; }
+      const sMinx = Math.min(s.x, e.x);
+      const sMaxx = Math.max(s.x, e.x);
+      const sMiny = Math.min(s.y, e.y);
+      const sMaxy = Math.max(s.y, e.y);
+      for (const rb of roomBoxes) {
+        if (rb.maxx < sMinx || rb.minx > sMaxx || rb.maxy < sMiny || rb.miny > sMaxy) continue;
+        if (segRectHit(s.x, s.y, e.x, e.y, rb.r)) return false;
+      }
+      if (avoidPrev) {
+        const minx = sMinx - trackGap;
+        const maxx = sMaxx + trackGap;
+        const miny = sMiny - trackGap;
+        const maxy = sMaxy + trackGap;
+        for (const ps of prevSegs) {
+          // cheap bounding-box reject before the exact test
+          if (ps.maxx < minx || ps.minx > maxx) continue;
+          if (ps.maxy < miny || ps.miny > maxy) continue;
+          // each line gets its own track, kept clear of the others
+          if (segsNear(s, e, ps.q1, ps.q2, trackGap)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  let best = null;
+  let bestLen = Infinity;
+  let bestScore = Infinity;
+  let iterations = 0;
+  // total length of exactly-collinear overlap with already routed lines
+  const overlapScore = (pts) => {
+    let score = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const s1 = pts[i - 1];
+      const e1 = pts[i];
+      const sMinx = Math.min(s1.x, e1.x);
+      const sMaxx = Math.max(s1.x, e1.x);
+      const sMiny = Math.min(s1.y, e1.y);
+      const sMaxy = Math.max(s1.y, e1.y);
+      for (const ps of prevSegs) {
+        // reject only when the boxes are further apart than the 1px
+        // tolerance of the collinear test below
+        if (ps.maxx < sMinx - 2 || ps.minx > sMaxx + 2 || ps.maxy < sMiny - 2 || ps.miny > sMaxy + 2) continue;
+        const q1 = ps.q1;
+        const q2 = ps.q2;
+        const ah = Math.abs(s1.y - e1.y) < 0.01;
+        const bh = Math.abs(q1.y - q2.y) < 0.01;
+        const av = Math.abs(s1.x - e1.x) < 0.01;
+        const bv = Math.abs(q1.x - q2.x) < 0.01;
+        if (ah && bh && Math.abs(s1.y - q1.y) < 1) {
+          score += Math.max(0, Math.min(sMaxx, ps.maxx) - Math.max(sMinx, ps.minx));
+        } else if (av && bv && Math.abs(s1.x - q1.x) < 1) {
+          score += Math.max(0, Math.min(sMaxy, ps.maxy) - Math.max(sMiny, ps.miny));
+        }
+      }
+    }
+    return score;
+  };
+  const endPenalty = (p) => {
+    for (const q of prevEnds) {
+      if (Math.hypot(p.x - q.x, p.y - q.y) < 20) return 400;
+    }
+    return 0;
+  };
+  const tryAll = (avoidPrev, scored) => {
+    const pairs = [];
+    for (const aa of anchors(a)) {
+      for (const bb of anchors(b)) {
+        const pen = endPenalty(aa.p) + endPenalty(bb.p);
+        pairs.push([aa, bb, Math.hypot(aa.p.x - bb.p.x, aa.p.y - bb.p.y) + pen]);
+      }
+    }
+    pairs.sort((p, q) => p[2] - q[2]);
+    // candidates are pooled over batches of the closest anchor pairs and
+    // tried shortest first: near-optimal routes at a fraction of the cost
+    // of an exhaustive search, so the deadline rarely pushes an edge onto
+    // the fallback
+    for (let base = 0; base < pairs.length && base < 48; base += 10) {
+      if ((iterations++ & 3) === 0 && performance.now() > routeDeadline) return;
+      const cands = [];
+      const snap = v => Math.round(v / trackGap) * trackGap;
+      const offs = [-2, -1, 0, 1, 2].map(k => k * trackGap);
+      // shift each anchor along its wall by the lane bias, so edges that
+      // share an endpoint leave and arrive at different points
+      const shifted = (an) => {
+        const px = an.p.x + an.t.x * bias;
+        const py = an.p.y + an.t.y * bias;
+        const r = an.r;
+        return {
+          x: an.t.x ? Math.min(Math.max(px, r.x + 6), r.x + r.w - 6) : px,
+          y: an.t.y ? Math.min(Math.max(py, r.y + 6), r.y + r.h - 6) : py,
+        };
+      };
+      for (const [aa, bb] of pairs.slice(base, base + 10)) {
+        const pa = shifted(aa);
+        const pb = shifted(bb);
+        const sa = Math.min(aa.s + bias, aa.cap);
+        const sb = Math.min(bb.s + bias, bb.cap);
+        const e1 = { x: pa.x + aa.n.x * sa, y: pa.y + aa.n.y * sa };
+        const e2 = { x: pb.x + bb.n.x * sb, y: pb.y + bb.n.y * sb };
+        const lo = Math.min(e1.x, e2.x) - 60;
+        const hi = Math.max(e1.x, e2.x) + 60;
+        const loY = Math.min(e1.y, e2.y) - 60;
+        const hiY = Math.max(e1.y, e2.y) + 60;
+        const midX = (e1.x + e2.x) / 2;
+        const midY = (e1.y + e2.y) / 2;
+        // only the tracks nearest the straight line are worth trying
+        const xs = corrX.filter(cx => cx >= lo && cx <= hi)
+          .sort((p, q) => Math.abs(p - midX) - Math.abs(q - midX)).slice(0, 6)
+          .concat(ringX || []);
+        const ys = corrY.filter(cy => cy >= loY && cy <= hiY)
+          .sort((p, q) => Math.abs(p - midY) - Math.abs(q - midY)).slice(0, 6)
+          .concat(ringY || []);
+        cands.push([pa, e1, { x: e2.x, y: e1.y }, e2, pb]);
+        cands.push([pa, e1, { x: e1.x, y: e2.y }, e2, pb]);
+        if (e1.x === e2.x || e1.y === e2.y) cands.push([pa, e1, e2, pb]);
+        const innerX = xs.slice(0, xs.length - (ringX || []).length);
+        const innerY = ys.slice(0, ys.length - (ringY || []).length);
+        for (const cx of innerX) {
+          const bx = snap(cx) + bias;
+          for (const off of offs) {
+            const x = bx + off;
+            cands.push([pa, e1, { x, y: e1.y }, { x, y: e2.y }, e2, pb]);
+            // approach lanes beside the anchor's own exit lane
+            for (const j of [-1, 1]) {
+              const jy = e2.y + j * trackGap;
+              cands.push([pa, e1, { x, y: e1.y }, { x, y: jy }, { x: e2.x, y: jy }, e2, pb]);
+            }
+          }
+        }
+        for (const cy of innerY) {
+          const by = snap(cy) + bias;
+          for (const off of offs) {
+            const y = by + off;
+            cands.push([pa, e1, { x: e1.x, y }, { x: e2.x, y }, e2, pb]);
+            for (const j of [-1, 1]) {
+              const jx = e2.x + j * trackGap;
+              cands.push([pa, e1, { x: e1.x, y }, { x: jx, y }, { x: jx, y: e2.y }, e2, pb]);
+            }
+          }
+        }
+        for (const cx of (ringX || [])) {
+          cands.push([pa, e1, { x: cx, y: e1.y }, { x: cx, y: e2.y }, e2, pb]);
+        }
+        for (const cy of (ringY || [])) {
+          cands.push([pa, e1, { x: e1.x, y: cy }, { x: e2.x, y: cy }, e2, pb]);
+        }
+      }
+      cands.sort((p, q) => polylineLength(p) - polylineLength(q));
+      let ci = 0;
+      for (const pts of cands) {
+        // the deadline is checked inside the loop too: one batch of
+        // candidates must never run past the router's budget
+        if ((ci++ & 31) === 0 && performance.now() > routeDeadline) return;
+        if (!clear(pts, avoidPrev)) continue;
+        if (!scored) {
+          best = pts;
+          bestLen = polylineLength(pts);
+          return;
+        }
+        // fallback pass: no clear route exists, so keep the candidate with
+        // the least overlap instead of ignoring the other lines entirely
+        const sc = overlapScore(pts);
+        const len = polylineLength(pts);
+        if (sc < bestScore || (sc === bestScore && len < bestLen)) {
+          bestScore = sc;
+          best = pts;
+          bestLen = len;
+        }
+      }
+    }
+  };
+  tryAll(true, false);
+  if (!best && previous.length) {
+    bestLen = Infinity;
+    bestScore = Infinity;
+    tryAll(false, true);
+  }
+  if (best) return best;
+  return cheapRoute(a, b);
+}
+
+/* Fills in edge sections for layouts that place nodes but do not route
+   edges (the packers). Cards and rooms are obstacles, except the rooms
+   the endpoints sit in, which the line leaves through a doorway. */
+function routeAllEdges(spec, positions, laidEdges) {
+  const rects = new Map();
+  for (const c of spec.cards) {
+    const p = positions.get(c.key);
+    if (p) rects.set(c.key, { x: p.x, y: p.y, w: p.w, h: p.h });
+  }
+  for (const room of spec.rooms) {
+    const p = positions.get(room.key);
+    if (p) rects.set(room.key, { x: p.x, y: p.y, w: p.w, h: p.h });
+  }
+  // room titles are obstacles too: a line never runs through a title
+  for (const room of spec.rooms) {
+    const p = positions.get(room.key);
+    if (p) rects.set('title:' + room.key, { x: p.x + 8, y: p.y + 4, w: Math.min(p.w - 16, 360), h: 48 });
+  }
+  const keyRoom = new Map();
+  for (const room of spec.rooms) for (const c of room.children) keyRoom.set(c.key, room.key);
+  const allRects = Array.from(rects.values());
+  const corrX = gapMids(allRects, 'x');
+  const corrY = gapMids(allRects, 'y');
+  // spreading parallel lines is quadratic; skip it on hairball plans and
+  // cap the total routing time so a layout always finishes quickly.
+  // The cap is per view and the deadline is enforced inside the router
+  // too, so no loop here can run past it.
+  const spread = spec.edges.length <= 80;
+  const budgetMs = state.view.kind === 'overview' ? 500 : state.view.kind === 'area' ? 450 : 300;
+  // the overview gives every line its own track 10px from the others;
+  // card views are denser, so tracks may sit closer there (the check
+  // still requires zero exactly-overlapping segments)
+  const trackGap = state.view.kind === 'overview' ? 10
+    : (state.view.kind === 'all' || state.view.kind === 'recent') ? 3 : 4;
+  // ring lanes around the whole plan: always-free escape routes for dense
+  // card views, inside the margin the layouts leave
+  const ringX = [];
+  const ringY = [];
+  if (state.view.kind !== 'overview' && allRects.length) {
+    const minX = Math.min.apply(null, allRects.map(r => r.x));
+    const maxX = Math.max.apply(null, allRects.map(r => r.x + r.w));
+    const minY = Math.min.apply(null, allRects.map(r => r.y));
+    const maxY = Math.max.apply(null, allRects.map(r => r.y + r.h));
+    for (let k = 1; k <= 3; k++) {
+      ringX.push(minX - k * trackGap, maxX + k * trackGap);
+      ringY.push(minY - k * trackGap, maxY + k * trackGap);
+    }
+  }
+  const t0 = performance.now();
+  routeDeadline = t0 + budgetMs;
+  const routed = [];
+  // edges that share an endpoint get different lane biases, so lines
+  // leaving the same card do not funnel through one exit lane
+  const seenEnds = new Map();
+  let edgeIdx = 0;
+  for (const e of spec.edges) {
+    if (laidEdges.has(e.key)) continue;
+    const a = rects.get(e.fromKey);
+    const b = rects.get(e.toKey);
+    if (!a || !b) continue;
+    const n1 = seenEnds.get(e.fromKey) || 0;
+    const n2 = seenEnds.get(e.toKey) || 0;
+    seenEnds.set(e.fromKey, n1 + 1);
+    seenEnds.set(e.toKey, n2 + 1);
+    // consecutive edges always get different biases, so lines sharing an
+    // endpoint leave through different lanes
+    const bias = ((edgeIdx++ % 4) + (n1 + n2) % 2) * trackGap * 2;
+    let pts;
+    if (performance.now() - t0 > budgetMs) {
+      pts = cheapRoute(a, b);
+    } else {
+      const endRooms = new Set([keyRoom.get(e.fromKey), keyRoom.get(e.toKey)].filter(Boolean));
+      const obstacles = [];
+      for (const [k, r] of rects) {
+        if (k === e.fromKey || k === e.toKey || endRooms.has(k)) continue;
+        obstacles.push(r);
+      }
+      pts = routeRoomLink(a, b, obstacles, spread ? routed : [], corrX, corrY, trackGap, ringX, ringY, bias);
+    }
+    routed.push(pts);
+    laidEdges.set(e.key, [{
+      startPoint: pts[0],
+      bendPoints: pts.slice(1, -1),
+      endPoint: pts[pts.length - 1],
+    }]);
+  }
+
+  // repair pass: re-route the edges that still overlap an earlier line,
+  // with a different lane bias, avoiding all the other lines. Bounded:
+  // skipped on hairball plans, at most two passes, and every loop stops
+  // at the routing deadline.
+  if (laidEdges.size <= 40) {
+    for (let pass = 0; pass < 2; pass++) {
+      if (performance.now() > routeDeadline) break;
+      const ptsOf = new Map();
+      for (const [key, sections] of laidEdges) ptsOf.set(key, sectionsToPoints(sections));
+      const keys = Array.from(ptsOf.keys());
+      const bad = new Set();
+      for (let i = 0; i < keys.length; i++) {
+        if ((i & 7) === 0 && performance.now() > routeDeadline) break;
+        for (let j = i + 1; j < keys.length; j++) {
+          if (polylinesOverlap(ptsOf.get(keys[i]), ptsOf.get(keys[j]))) bad.add(keys[j]);
+        }
+      }
+      if (!bad.size) break;
+      for (const key of bad) {
+        const e = spec.edges.find(x => x.key === key);
+        if (!e) continue;
+        const a = rects.get(e.fromKey);
+        const b = rects.get(e.toKey);
+        if (!a || !b) continue;
+        let pts;
+        if (performance.now() > routeDeadline) {
+          pts = cheapRoute(a, b);
+        } else {
+          const endRooms = new Set([keyRoom.get(e.fromKey), keyRoom.get(e.toKey)].filter(Boolean));
+          const obstacles = [];
+          for (const [k, r] of rects) {
+            if (k === e.fromKey || k === e.toKey || endRooms.has(k)) continue;
+            obstacles.push(r);
+          }
+          const others = keys.filter(k => k !== key).map(k => ptsOf.get(k));
+          const n1 = seenEnds.get(e.fromKey) || 0;
+          const n2 = seenEnds.get(e.toKey) || 0;
+          const bias2 = (((n1 + n2) % 4) + 2 + pass) * trackGap * 2;
+          // the repair pass may pack lanes tighter: the check only counts
+          // exactly-collinear overlap, and dense views need the extra lanes
+          const repairGap = Math.max(2, Math.round(trackGap / 2));
+          pts = routeRoomLink(a, b, obstacles, others, corrX, corrY, repairGap, ringX, ringY, bias2);
+        }
+        laidEdges.set(key, [{
+          startPoint: pts[0],
+          bendPoints: pts.slice(1, -1),
+          endPoint: pts[pts.length - 1],
+        }]);
+        ptsOf.set(key, pts);
+      }
+    }
+  }
 }
 
 function fallbackLayout(spec) {
@@ -889,12 +2005,69 @@ function boxesOverlap(a, b) {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
-/* Picks a label spot along the polyline that does not sit on a card or
-   another label. Returns {x, y, anchor} for the SVG text. */
-function placeLabel(pts, text, cardRects, placed) {
-  const w = Math.min(200, text.length * 6.4 + 10);
+function overlapArea(a, b) {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+/* Accurate text width for label placement, cached. Falls back to an
+   estimate when canvas measurement is unavailable. */
+const LABEL_FONT = '12px "Instrument Sans", system-ui, sans-serif';
+let measureCtx = null;
+const textWidthCache = new Map();
+function textWidth(text, font) {
+  const key = font + '|' + text;
+  const hit = textWidthCache.get(key);
+  if (hit != null) return hit;
+  let w = text.length * 6.4 + 10;
+  try {
+    if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+    if (measureCtx) {
+      measureCtx.font = font;
+      w = measureCtx.measureText(text).width + 10;
+    }
+  } catch (e) { /* keep the estimate */ }
+  if (textWidthCache.size > 500) textWidthCache.clear();
+  textWidthCache.set(key, w);
+  return w;
+}
+
+/* Bounding box of a polyline, for cheap rejects before segment tests. */
+function polyBox(poly) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of poly) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+/* Picks a label spot along the polyline that does not sit on a card,
+   another label or another line. Returns {x, y, anchor} for the SVG text. */
+function placeLabel(pts, text, cardRects, placed, lines) {
+  const w = Math.min(220, textWidth(text, LABEL_FONT));
   const h = 16;
-  const fractions = [0.5, 0.38, 0.62, 0.28, 0.72, 0.18, 0.82];
+  const lineBoxes = lines ? lines.map(p => ({ poly: p, box: polyBox(p) })) : null;
+  const hitsLine = (box) => {
+    if (!lineBoxes) return false;
+    const b = { x: box.x - 2, y: box.y - 2, w: box.w + 4, h: box.h + 4 };
+    for (const lb of lineBoxes) {
+      const bb = lb.box;
+      if (bb.x > b.x + b.w || bb.x + bb.w < b.x || bb.y > b.y + b.h || bb.y + bb.h < b.y) continue;
+      const poly = lb.poly;
+      for (let i = 1; i < poly.length; i++) {
+        if (segRectHit(poly[i - 1].x, poly[i - 1].y, poly[i].x, poly[i].y, b)) return true;
+      }
+    }
+    return false;
+  };
+  const fractions = [0.5, 0.38, 0.62, 0.28, 0.72, 0.18, 0.82, 0.45, 0.55, 0.33, 0.67, 0.12, 0.88];
   const candidates = [];
   for (const f of fractions) {
     const p = pointAtFraction(pts, f);
@@ -909,6 +2082,7 @@ function placeLabel(pts, text, cardRects, placed) {
   for (const c of candidates) {
     if (cardRects.some(r => boxesOverlap(c, r))) continue;
     if (placed.some(r => boxesOverlap(c, r))) continue;
+    if (hitsLine(c)) continue;
     placed.push(c);
     return { x: c.tx, y: c.ty, anchor: c.anchor };
   }
@@ -916,7 +2090,7 @@ function placeLabel(pts, text, cardRects, placed) {
   const p = pointAtFraction(pts, 0.5);
   const box = { x: p.x - w / 2, y: p.y - h - 5, w, h, tx: p.x, ty: p.y - 7, anchor: 'middle' };
   let guard = 0;
-  while (placed.some(r => boxesOverlap(box, r)) && guard < 4) {
+  while ((placed.some(r => boxesOverlap(box, r)) || hitsLine(box)) && guard < 4) {
     box.y += h + 3;
     box.ty += h + 3;
     guard++;
@@ -925,8 +2099,80 @@ function placeLabel(pts, text, cardRects, placed) {
   return { x: box.tx, y: box.ty, anchor: box.anchor };
 }
 
+/* Picks a spot ON the polyline for a count label that sits on the line
+   itself, on a paper background. Avoids cards, rooms, other labels and
+   other lines; if no spot is fully clear, takes the one with the least
+   overlap. */
+function placeOnLine(pts, text, avoid, placed, lines) {
+  const w = textWidth(text, LABEL_FONT);
+  const h = 17;
+  const lineBoxes = lines ? lines.map(p => ({ poly: p, box: polyBox(p) })) : null;
+  const hitsLine = (box) => {
+    if (!lineBoxes) return false;
+    const b = { x: box.x - 2, y: box.y - 2, w: box.w + 4, h: box.h + 4 };
+    for (const lb of lineBoxes) {
+      const bb = lb.box;
+      if (bb.x > b.x + b.w || bb.x + bb.w < b.x || bb.y > b.y + b.h || bb.y + bb.h < b.y) continue;
+      const poly = lb.poly;
+      for (let i = 1; i < poly.length; i++) {
+        if (segRectHit(poly[i - 1].x, poly[i - 1].y, poly[i].x, poly[i].y, b)) return true;
+      }
+    }
+    return false;
+  };
+  const fractions = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.12, 0.88, 0.25, 0.75, 0.35, 0.65, 0.15, 0.85];
+  for (let i = 1; i < 50; i++) fractions.push(i / 50);
+  let fallback = null;
+  let fallbackScore = Infinity;
+  for (const f of fractions) {
+    const p = pointAtFraction(pts, f);
+    const box = { x: p.x - w / 2, y: p.y - h / 2, w, h };
+    let score = 0;
+    for (const r of avoid) score += overlapArea(box, r);
+    for (const r of placed) score += 2 * overlapArea(box, r);
+    if (hitsLine(box)) score += 10000;
+    if (score === 0) {
+      placed.push(box);
+      return { x: p.x, y: p.y, w, h };
+    }
+    if (score < fallbackScore) {
+      fallbackScore = score;
+      fallback = { x: p.x, y: p.y, w, h, box };
+    }
+  }
+  if (fallback) {
+    placed.push(fallback.box);
+    return fallback;
+  }
+  const p = pointAtFraction(pts, 0.5);
+  const box = { x: p.x - w / 2, y: p.y - h / 2, w, h };
+  placed.push(box);
+  return { x: p.x, y: p.y, w, h };
+}
+
+/* Crow's feet and bars at both ends of a relation line. */
+function addEndMarks(g, rel, pts) {
+  if (!rel || pts.length < 2) return;
+  const startDir = unit(pts[1], pts[0]);
+  const endDir = unit(pts[pts.length - 2], pts[pts.length - 1]);
+  if (rel.kind === 'reads') {
+    drawEndMarkers(g, pts[pts.length - 1], endDir, 'reads');
+  } else if (rel.kind === 'one-to-one') {
+    drawEndMarkers(g, pts[0], startDir, rel.optional ? 'one-optional' : 'one');
+    drawEndMarkers(g, pts[pts.length - 1], endDir, 'one');
+  } else {
+    drawEndMarkers(g, pts[0], startDir, rel.optional ? 'many-optional' : 'many');
+    drawEndMarkers(g, pts[pts.length - 1], endDir, rel.optional ? 'one-optional' : 'one');
+  }
+}
+
 function drawEdges(spec, laidEdges, positions) {
   clear(edgesSvg);
+  // the All tables line groups belong to that view only
+  selGroup = null;
+  baseGroup = null;
+  allGeom = null;
+  lastFocusKey = '';
   const L = state.layout;
   edgesSvg.setAttribute('width', L.w);
   edgesSvg.setAttribute('height', L.h);
@@ -934,41 +2180,65 @@ function drawEdges(spec, laidEdges, positions) {
   const gRooms = svgEl('g');
   edgeEls = new Map();
   edgeData = new Map();
+  outlineRects = [];
 
-  // card rectangles labels must not sit on
-  const cardRects = [];
-  for (const c of spec.cards) {
-    const p = positions.get(c.key);
-    if (p) cardRects.push({ x: p.x - 4, y: p.y - 4, w: p.w + 8, h: p.h + 8 });
-  }
-  const placedLabels = [];
-
+  // every routed polyline, so a label can avoid the other lines
+  const allPoints = new Map();
   for (const e of spec.edges) {
     const sections = laidEdges.get(e.key);
     if (!sections) continue;
     const pts = sectionsToPoints(sections);
-    if (pts.length < 2) continue;
-    const g = svgEl('g', { class: 'edge ' + (e.cls || '') });
+    if (pts.length >= 2) allPoints.set(e.key, pts);
+  }
+
+  // rectangles labels must not sit on: cards, and thin strips along room
+  // borders so a label is never cut by the doorway gaps in the outline
+  const cardRects = [];
+  for (const c of spec.cards) {
+    const p = positions.get(c.key);
+    if (p) cardRects.push({ x: p.x - 6, y: p.y - 6, w: p.w + 12, h: p.h + 12 });
+  }
+  const roomRects = [];
+  const roomStrips = [];
+  for (const room of spec.rooms) {
+    const p = positions.get(room.key);
+    if (!p) continue;
+    roomRects.push({ x: p.x - 10, y: p.y - 10, w: p.w + 20, h: p.h + 20 });
+    const t = 12;
+    roomStrips.push({ x: p.x, y: p.y, w: p.w, h: t });
+    roomStrips.push({ x: p.x, y: p.y + p.h - t, w: p.w, h: t });
+    roomStrips.push({ x: p.x, y: p.y, w: t, h: p.h });
+    roomStrips.push({ x: p.x + p.w - t, y: p.y, w: t, h: p.h });
+  }
+  const placedLabels = [];
+
+  for (const e of spec.edges) {
+    const pts = allPoints.get(e.key);
+    if (!pts) continue;
+    const others = [];
+    for (const [k, poly] of allPoints) if (k !== e.key) others.push(poly);
+    const g = svgEl('g', { class: 'edge ' + (e.cls || '') + (e.quiet ? ' quiet' : '') });
     g.setAttribute('data-edge', e.key);
     const d = pointsToPath(pts);
     g.appendChild(svgEl('path', { class: 'edge-hit', d }));
     g.appendChild(svgEl('path', { class: 'edge-line', d }));
     const rel = e.rel;
-    if (rel) {
-      const startDir = unit(pts[1], pts[0]);
-      const endDir = unit(pts[pts.length - 2], pts[pts.length - 1]);
-      if (rel.kind === 'reads') {
-        drawEndMarkers(g, pts[pts.length - 1], endDir, 'reads');
-      } else if (rel.kind === 'one-to-one') {
-        drawEndMarkers(g, pts[0], startDir, rel.optional ? 'one-optional' : 'one');
-        drawEndMarkers(g, pts[pts.length - 1], endDir, 'one');
-      } else {
-        drawEndMarkers(g, pts[0], startDir, rel.optional ? 'many-optional' : 'many');
-        drawEndMarkers(g, pts[pts.length - 1], endDir, rel.optional ? 'one-optional' : 'one');
+    addEndMarks(g, rel, pts);
+    const avoid = e.avoidRooms ? cardRects.concat(roomStrips, roomRects) : cardRects.concat(roomStrips);
+    if (e.alwaysLabel && e.label) {
+      // one small label sitting on the line, on a paper background
+      const spot = placeOnLine(pts, e.label, avoid, placedLabels, others);
+      g.appendChild(svgEl('rect', { class: 'edge-count-bg', x: spot.x - spot.w / 2, y: spot.y - spot.h / 2, width: spot.w, height: spot.h, rx: 3 }));
+      const text = svgEl('text', { class: 'edge-count-label', x: spot.x, y: spot.y, 'text-anchor': 'middle', 'dominant-baseline': 'central' });
+      text.textContent = e.label;
+      g.appendChild(text);
+      if (e.title) {
+        const t = svgEl('title');
+        t.textContent = e.title;
+        g.appendChild(t);
       }
-    }
-    if (e.label) {
-      const lp = placeLabel(pts, e.label, cardRects, placedLabels);
+    } else if (e.label) {
+      const lp = placeLabel(pts, e.label, avoid, placedLabels, others);
       const text = svgEl('text', { class: 'edge-label', x: lp.x, y: lp.y, 'text-anchor': lp.anchor });
       text.textContent = e.label;
       g.appendChild(text);
@@ -979,31 +2249,352 @@ function drawEdges(spec, laidEdges, positions) {
     edgeData.set(e.key, e);
   }
 
+  // room outlines are registered so applyTransform can snap them to the
+  // pixel: 1.5px at every zoom, never blurry or double
+  const addOutline = (cls, p) => {
+    const r = svgEl('rect', { class: cls, x: p.x, y: p.y, width: p.w, height: p.h });
+    gRooms.appendChild(r);
+    outlineRects.push({ el: r, x: p.x, y: p.y, w: p.w, h: p.h });
+  };
   for (const room of spec.rooms) {
     const p = positions.get(room.key);
     if (!p) continue;
-    gRooms.appendChild(svgEl('rect', { class: 'room-erase', x: p.x, y: p.y, width: p.w, height: p.h }));
-    gRooms.appendChild(svgEl('rect', { class: 'room-outline' + (room.muted ? ' muted' : ''), x: p.x, y: p.y, width: p.w, height: p.h }));
+    addOutline('room-erase', p);
+    addOutline('room-outline' + (room.muted ? ' muted' : ''), p);
+  }
+  // overview rooms are HTML cards; their paper fill and ink outline are
+  // drawn here so the outline stays crisp at every zoom
+  for (const c of spec.cards) {
+    if (!c.oroom) continue;
+    const p = positions.get(c.key);
+    if (!p) continue;
+    addOutline('room-fill', p);
+    addOutline('room-erase', p);
+    addOutline('room-outline', p);
   }
   edgesSvg.appendChild(gEdges);
   edgesSvg.appendChild(gRooms);
+  snapOutlines();
+}
+
+/* ---------------------------------------------------------------- all tables edges */
+
+/* The All tables view uses a calm, fast line design instead of routing
+   every line with the search router:
+   - nothing selected: every relation is a simple three-segment route,
+     drawn once, thin, at 30% opacity, in a group UNDER an opaque paper
+     fill of the rooms, so the faint lines only show in the corridors
+     between rooms; no labels, and no crow's feet in the compact form;
+   - a table selected or hovered (after 150 ms): only its own lines are
+     routed around the cards, in full ink with their end marks, in a
+     group above the fill; every other line keeps its base route and
+     fades to 10%.
+   The router gets a hard 60 ms budget for the whole batch; past it the
+   remaining lines keep their simple route. Every loop here is bounded. */
+let baseGroup = null;
+let selGroup = null;
+let basePts = new Map();
+let edgeMode = new Map();
+let allGeom = null;
+let lastFocusKey = '';
+let hoverTimer = null;
+
+/* A simple orthogonal route between two cards, leaving and entering
+   perpendicular to the facing borders, with one bend. The anchor
+   positions along the border (fa, fb in 0..1) spread the lines that
+   share a card. Cheap and bounded: this is what the All tables view
+   draws once for every relation, and what the router falls back to
+   when its budget is spent. */
+function simpleRoute(a, b, fa, fb) {
+  const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
+  const bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+  const dx = bc.x - ac.x;
+  const dy = bc.y - ac.y;
+  const stub = 12;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const dir = dx >= 0 ? 1 : -1;
+    const ay = a.y + a.h * fa;
+    const by = b.y + b.h * fb;
+    const e0 = { x: dir > 0 ? a.x + a.w : a.x, y: ay };
+    const f0 = { x: dir > 0 ? b.x : b.x + b.w, y: by };
+    if (Math.abs(ay - by) < 0.01) return [e0, f0];
+    const e1 = { x: e0.x + dir * stub, y: ay };
+    const f1 = { x: f0.x - dir * stub, y: by };
+    const mx = (e1.x + f1.x) / 2;
+    return [e0, e1, { x: mx, y: ay }, { x: mx, y: by }, f1, f0];
+  }
+  const dir = dy >= 0 ? 1 : -1;
+  const ax = a.x + a.w * fa;
+  const bx = b.x + b.w * fb;
+  const e0 = { x: ax, y: dir > 0 ? a.y + a.h : a.y };
+  const f0 = { x: bx, y: dir > 0 ? b.y : b.y + b.h };
+  if (Math.abs(ax - bx) < 0.01) return [e0, f0];
+  const e1 = { x: ax, y: e0.y + dir * stub };
+  const f1 = { x: bx, y: f0.y - dir * stub };
+  const my = (e1.y + f1.y) / 2;
+  return [e0, e1, { x: ax, y: my }, { x: bx, y: my }, f1, f0];
+}
+
+/* Fills in simple routes for every edge that has none yet. Linear in
+   the number of edges; anchors spread per card so lines leaving the
+   same card do not sit on top of each other. */
+function baseRoutes(spec, positions, laidEdges) {
+  const FRACS = [0.5, 0.32, 0.68, 0.18, 0.82, 0.41, 0.59, 0.26, 0.74];
+  const endCount = new Map();
+  for (const e of spec.edges) {
+    if (laidEdges.has(e.key) || e.fromKey === e.toKey) continue;
+    const a = positions.get(e.fromKey);
+    const b = positions.get(e.toKey);
+    if (!a || !b) continue;
+    const na = endCount.get(e.fromKey) || 0;
+    const nb = endCount.get(e.toKey) || 0;
+    endCount.set(e.fromKey, na + 1);
+    endCount.set(e.toKey, nb + 1);
+    const pts = simpleRoute(a, b, FRACS[na % FRACS.length], FRACS[nb % FRACS.length]);
+    laidEdges.set(e.key, [{
+      startPoint: pts[0],
+      bendPoints: pts.slice(1, -1),
+      endPoint: pts[pts.length - 1],
+    }]);
+  }
+  return laidEdges;
+}
+
+/* Rebuilds one edge group's contents for a route and a mode ('base' or
+   'sel'). Base edges carry no label; selected edges carry their label
+   (except in the compact form) and their end marks always. */
+function paintEdge(g, e, pts, mode, placedLabels) {
+  clear(g);
+  const d = pointsToPath(pts);
+  g.appendChild(svgEl('path', { class: 'edge-hit', d }));
+  g.appendChild(svgEl('path', { class: 'edge-line', d }));
+  if (mode === 'sel' || !state.compact) addEndMarks(g, e.rel, pts);
+  if (mode === 'sel' && e.label && !state.compact && allGeom) {
+    const lp = placeLabel(pts, e.label, allGeom.labelRects, placedLabels || [], null);
+    const text = svgEl('text', { class: 'edge-label', x: lp.x, y: lp.y, 'text-anchor': lp.anchor });
+    text.textContent = e.label;
+    g.appendChild(text);
+  }
+  let tip = e.title || '';
+  if (e.rel) {
+    const from = byId.get(e.from);
+    const to = byId.get(e.to);
+    tip = (e.label ? e.label + ': ' : '') + (from ? label(from) : e.from) + ' → ' + (to ? label(to) : e.to);
+  }
+  if (tip) {
+    const t = svgEl('title');
+    t.textContent = tip;
+    g.appendChild(t);
+  }
+}
+
+/* Draws the All tables view edges: base group, opaque room fills, room
+   outlines, then the (initially empty) selection group on top. Also
+   computes once the geometry the selection router and labels need. */
+function drawAllViewEdges(spec, laidEdges, positions) {
+  clear(edgesSvg);
+  const L = state.layout;
+  edgesSvg.setAttribute('width', L.w);
+  edgesSvg.setAttribute('height', L.h);
+  edgeEls = new Map();
+  edgeData = new Map();
+  basePts = new Map();
+  edgeMode = new Map();
+  outlineRects = [];
+  lastFocusKey = '';
+
+  baseGroup = svgEl('g', { class: 'edges-base' });
+  const gFill = svgEl('g', { class: 'edges-fill' });
+  const gOutline = svgEl('g', { class: 'edges-outline' });
+  selGroup = svgEl('g', { class: 'edges-sel' });
+
+  const cardRectsRaw = new Map();
+  const labelRects = [];
+  for (const c of spec.cards) {
+    const p = positions.get(c.key);
+    if (!p) continue;
+    cardRectsRaw.set(c.key, { x: p.x, y: p.y, w: p.w, h: p.h });
+    labelRects.push({ x: p.x - 6, y: p.y - 6, w: p.w + 12, h: p.h + 12 });
+  }
+  const roomRects = new Map();
+  const titleRects = [];
+  for (const room of spec.rooms) {
+    const p = positions.get(room.key);
+    if (!p) continue;
+    roomRects.set(room.key, { x: p.x, y: p.y, w: p.w, h: p.h });
+    titleRects.push({ x: p.x + 8, y: p.y + 4, w: Math.min(p.w - 16, 360), h: 48 });
+    // the opaque fill hides the faint base lines inside the room; the
+    // selected table's lines are drawn in the group above it
+    gFill.appendChild(svgEl('rect', { class: 'room-fill', x: p.x, y: p.y, width: p.w, height: p.h }));
+    gOutline.appendChild(svgEl('rect', { class: 'room-erase', x: p.x, y: p.y, width: p.w, height: p.h }));
+    const outline = svgEl('rect', { class: 'room-outline' + (room.muted ? ' muted' : ''), x: p.x, y: p.y, width: p.w, height: p.h });
+    gOutline.appendChild(outline);
+    outlineRects.push({ el: outline, x: p.x, y: p.y, w: p.w, h: p.h });
+  }
+  const keyRoom = new Map();
+  for (const room of spec.rooms) for (const c of room.children) keyRoom.set(c.key, room.key);
+  const allRects = Array.from(cardRectsRaw.values()).concat(Array.from(roomRects.values()));
+  const corrX = gapMids(allRects, 'x');
+  const corrY = gapMids(allRects, 'y');
+  const ringX = [];
+  const ringY = [];
+  if (allRects.length) {
+    const minX = Math.min.apply(null, allRects.map(r => r.x));
+    const maxX = Math.max.apply(null, allRects.map(r => r.x + r.w));
+    const minY = Math.min.apply(null, allRects.map(r => r.y));
+    const maxY = Math.max.apply(null, allRects.map(r => r.y + r.h));
+    for (let k = 1; k <= 3; k++) {
+      ringX.push(minX - k * 8, maxX + k * 8);
+      ringY.push(minY - k * 8, maxY + k * 8);
+    }
+  }
+  allGeom = { cardRectsRaw, labelRects, roomRects, titleRects, keyRoom, corrX, corrY, ringX, ringY };
+
+  for (const e of spec.edges) {
+    const sections = laidEdges.get(e.key);
+    if (!sections) continue;
+    const pts = sectionsToPoints(sections);
+    if (pts.length < 2) continue;
+    basePts.set(e.key, pts);
+    const g = svgEl('g', { class: 'edge base ' + (e.cls || '') });
+    g.setAttribute('data-edge', e.key);
+    paintEdge(g, e, pts, 'base', null);
+    baseGroup.appendChild(g);
+    edgeEls.set(e.key, g);
+    edgeData.set(e.key, e);
+    edgeMode.set(e.key, 'base');
+  }
+
+  edgesSvg.appendChild(baseGroup);
+  edgesSvg.appendChild(gFill);
+  edgesSvg.appendChild(gOutline);
+  edgesSvg.appendChild(selGroup);
+  snapOutlines();
+}
+
+function restoreBaseEdge(key, g) {
+  baseGroup.appendChild(g);
+  g.classList.remove('show', 'sel');
+  g.classList.add('base');
+  paintEdge(g, edgeData.get(key), basePts.get(key), 'base', null);
+  edgeMode.set(key, 'base');
+}
+
+/* Applies the line focus of the All tables view: the selected or hovered
+   table's own lines are routed around the cards in full ink, everything
+   else fades. The whole batch shares one hard 60 ms router budget and
+   at most 24 searched routes; past either bound a line keeps its simple
+   base route (still in full ink when it belongs to the focused table). */
+function applyEdgeFocus() {
+  if (!selGroup || !allGeom || !state.lastSpec || !state.layout) return;
+  const spec = state.lastSpec;
+  const focusId = state.hoverId || state.sel || state.impact;
+  const focusKey = (focusId || '') + '|' + (state.impact || '') + '|' + state.renderSeq;
+  if (focusKey === lastFocusKey) return;
+  lastFocusKey = focusKey;
+
+  if (!focusId) {
+    for (const [key, g] of edgeEls) {
+      if (edgeMode.get(key) === 'sel') restoreBaseEdge(key, g);
+      g.classList.remove('dim');
+    }
+    return;
+  }
+
+  const keep = state.impact ? impactSet(state.impact) : new Set([focusId]);
+  const placedLabels = [];
+  const routedPrev = [];
+  // a hard budget well inside the 60 ms the router may take, so a
+  // selection always lands well under 100 ms even on a loaded machine;
+  // past it the remaining lines keep their simple route, in full ink
+  const deadline = performance.now() + 25;
+  routeDeadline = deadline;
+  let routed = 0;
+  let idx = 0;
+  for (const e of spec.edges) {
+    idx++;
+    const g = edgeEls.get(e.key);
+    if (!g) continue;
+    if (!keep.has(e.from) && !keep.has(e.to)) {
+      if (edgeMode.get(e.key) === 'sel') restoreBaseEdge(e.key, g);
+      g.classList.add('dim');
+      continue;
+    }
+    const a = allGeom.cardRectsRaw.get(e.fromKey);
+    const b = allGeom.cardRectsRaw.get(e.toKey);
+    let pts = basePts.get(e.key);
+    if (a && b && pts && routed < 24 && performance.now() < deadline) {
+      const endRooms = new Set([allGeom.keyRoom.get(e.fromKey), allGeom.keyRoom.get(e.toKey)].filter(Boolean));
+      const obstacles = [];
+      for (const [k, r] of allGeom.cardRectsRaw) {
+        if (k === e.fromKey || k === e.toKey) continue;
+        obstacles.push(r);
+      }
+      for (const [k, r] of allGeom.roomRects) {
+        if (endRooms.has(k)) continue;
+        obstacles.push(r);
+      }
+      for (const t of allGeom.titleRects) obstacles.push(t);
+      const bias = (idx % 4) * 12;
+      pts = routeRoomLink(a, b, obstacles, routedPrev, allGeom.corrX, allGeom.corrY, 6, allGeom.ringX, allGeom.ringY, bias);
+      routedPrev.push(pts);
+      routed++;
+    }
+    selGroup.appendChild(g);
+    g.classList.remove('base', 'dim');
+    g.classList.add('show', 'sel');
+    paintEdge(g, e, pts, 'sel', placedLabels);
+    edgeMode.set(e.key, 'sel');
+  }
+}
+
+/* Hover preview in the All tables view: resting the pointer on a card
+   for 150 ms focuses its lines, leaving clears the focus. */
+function scheduleHover(id) {
+  if (state.view.kind !== 'all') return;
+  clearTimeout(hoverTimer);
+  hoverTimer = setTimeout(() => {
+    hoverTimer = null;
+    if (state.hoverId !== id) {
+      state.hoverId = id;
+      applyHighlight();
+    }
+  }, 150);
+}
+function clearHover() {
+  clearTimeout(hoverTimer);
+  hoverTimer = null;
+  if (state.hoverId != null) {
+    state.hoverId = null;
+    applyHighlight();
+  }
 }
 
 /* ---------------------------------------------------------------- canvas render */
 
-async function renderCanvas() {
+async function renderCanvasInner() {
   const seq = ++state.renderSeq;
   const empty = $('#canvas-empty');
   clear(empty);
   empty.hidden = true;
-  clear(cardsEl);
-  clear(roomsEl);
-  clear(calloutsEl);
-  clear(edgesSvg);
   cardEls = new Map();
   state.layout = null;
+  // the cards are about to be rebuilt: no hover preview survives that
+  state.hoverId = null;
+  clearTimeout(hoverTimer);
+  hoverTimer = null;
+  selGroup = null;
+  baseGroup = null;
+  allGeom = null;
+  lastFocusKey = '';
+  // each render measures its new cards in its own hidden container, so
+  // overlapping renders cannot disturb each other and the current map
+  // stays visible until the new layout is ready: the canvas never blanks
+  const measure = el('div', 'measure');
+  layer.appendChild(measure);
 
   if (!tables.length) {
+    measure.remove();
     empty.hidden = false;
     empty.appendChild(el('h2', null, 'No tables on this map yet'));
     empty.appendChild(el('p', null, 'Run the scan again once there are schema files, then rebuild the map.'));
@@ -1011,6 +2602,7 @@ async function renderCanvas() {
     return;
   }
   if (state.view.kind === 'recent' && !tables.some(t => t.recent)) {
+    measure.remove();
     empty.hidden = false;
     empty.appendChild(el('h2', null, 'No recent work'));
     empty.appendChild(el('p', null, 'Recent work appears here after the next round of changes.'));
@@ -1018,78 +2610,151 @@ async function renderCanvas() {
     return;
   }
 
-  layer.classList.add('measuring');
-  const spec = buildViewSpec();
-  if (!spec.cards.length) {
-    layer.classList.remove('measuring');
-    empty.hidden = false;
-    empty.appendChild(el('h2', null, 'Nothing to show in this view'));
-    markReady();
-    return;
-  }
-  for (const c of spec.cards) cardsEl.appendChild(c.el);
-  for (const c of spec.cards) {
-    c.w = c.el.offsetWidth || c.w;
-    c.h = c.el.offsetHeight || c.h;
-  }
-
-  let result = null;
-  if (elk) {
-    try {
-      result = await elk.layout(buildElkGraph(spec));
-    } catch (e) {
-      result = null;
+  try {
+    const spec = buildViewSpec();
+    // large plans start in compact form: a full-card layout would be
+    // discarded by the fit anyway, and costs a second pass
+    if (state.autoFit && !state.compact && viewHasCards() && spec.cards.length > 40) {
+      state.compact = true;
     }
-  }
-  if (seq !== state.renderSeq) return;
+    layer.classList.toggle('compact', state.compact);
+    layer.dataset.view = state.view.kind;
+    if (!spec.cards.length) {
+      empty.hidden = false;
+      empty.appendChild(el('h2', null, 'Nothing to show in this view'));
+      markReady();
+      return;
+    }
+    measure.style.width = Math.max(1200, parseInt(cardsEl.style.width, 10) || 0) + 'px';
+    for (const c of spec.cards) measure.appendChild(c.el);
+    for (const c of spec.cards) {
+      c.w = c.el.offsetWidth || c.w;
+      c.h = c.el.offsetHeight || c.h;
+    }
+    state.lastSpec = spec;
 
-  let positions;
-  let laidEdges;
-  let W;
-  let H;
-  if (result) {
-    positions = new Map();
-    walkPositions(result, 0, 0, positions);
-    laidEdges = new Map();
-    collectEdges(result, positions, laidEdges);
-    W = result.width;
-    H = result.height;
-  } else {
-    const fb = fallbackLayout(spec);
-    positions = fb.positions;
-    laidEdges = fb.edges;
-    W = fb.width;
-    H = fb.height;
-  }
-  state.layout = { w: W, h: H, positions };
-  for (const box of [cardsEl, roomsEl, calloutsEl]) {
-    box.style.width = W + 'px';
-    box.style.height = H + 'px';
-  }
+    let result = null;
+    if (state.view.kind === 'overview') {
+      result = await bestOverviewLayout(spec);
+    } else if (state.view.kind === 'area') {
+      result = layoutAreaView(spec);
+    } else {
+      result = packCardView(spec);
+    }
+    if (!result && elk) {
+      try { result = await elk.layout(buildElkGraph(spec)); } catch (e) { result = null; }
+    }
+    if (seq !== state.renderSeq) return; // a newer render took over
 
-  for (const c of spec.cards) {
-    const p = positions.get(c.key);
-    if (!p) continue;
-    c.el.style.left = p.x + 'px';
-    c.el.style.top = p.y + 'px';
-    if (c.table) cardEls.set(c.table, c.el);
+    let positions;
+    let laidEdges;
+    let W;
+    let H;
+    if (result) {
+      positions = new Map();
+      walkPositions(result, 0, 0, positions);
+      laidEdges = new Map();
+      // the overview keeps the winning arrangement but routes its own
+      // lines, so every line gets its own track and its own label spot
+      if (state.view.kind !== 'overview') collectEdges(result, positions, laidEdges);
+      if (state.view.kind === 'all') {
+        // the All tables view draws simple routes once for every line;
+        // the search router only runs for the focused table's lines
+        baseRoutes(spec, positions, laidEdges);
+      } else {
+        routeAllEdges(spec, positions, laidEdges);
+      }
+      W = result.width;
+      H = result.height;
+    } else {
+      const fb = fallbackLayout(spec);
+      positions = fb.positions;
+      laidEdges = fb.edges;
+      W = fb.width;
+      H = fb.height;
+    }
+    // the swap: the old map is replaced in one synchronous step
+    clear(cardsEl);
+    clear(roomsEl);
+    while (measure.firstChild) cardsEl.appendChild(measure.firstChild);
+    state.layout = { w: W, h: H, positions };
+    for (const box of [cardsEl, roomsEl, calloutsEl]) {
+      box.style.width = W + 'px';
+      box.style.height = H + 'px';
+    }
+
+    for (const c of spec.cards) {
+      const p = positions.get(c.key);
+      if (!p) continue;
+      c.el.style.left = p.x + 'px';
+      c.el.style.top = p.y + 'px';
+      if (c.oroom) {
+        c.el.style.width = p.w + 'px';
+        c.el.style.height = p.h + 'px';
+      }
+      if (c.table) cardEls.set(c.table, c.el);
+    }
+    for (const room of spec.rooms) {
+      const p = positions.get(room.key);
+      if (!p) continue;
+      const label2 = roomLabelEl(room);
+      label2.style.left = (p.x + 14) + 'px';
+      label2.style.top = (p.y + 12) + 'px';
+      // in compact mode the title may overhang the room a little rather
+      // than ellipsize; it never wraps into the cards
+      label2.style.maxWidth = Math.max(140, state.compact ? p.w + 60 : p.w - 28) + 'px';
+      roomsEl.appendChild(label2);
+    }
+    // fit to the rooms and cards actually drawn, not to the edge-routing
+    // channels ELK may add around them
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const grow = (p) => {
+      if (!p) return;
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + p.w);
+      maxY = Math.max(maxY, p.y + p.h);
+    };
+    for (const c of spec.cards) grow(positions.get(c.key));
+    for (const room of spec.rooms) grow(positions.get(room.key));
+    if (minX < maxX) {
+      state.layout.cx = minX;
+      state.layout.cy = minY;
+      state.layout.cw = maxX - minX;
+      state.layout.ch = maxY - minY;
+    }
+    if (state.view.kind === 'all') drawAllViewEdges(spec, laidEdges, positions);
+    else drawEdges(spec, laidEdges, positions);
+    applyHighlight();
+    renderCallouts();
+    if (state.autoFit) fitView(false);
+    else applyTransform(false);
+    markReady();
+  } catch (err) {
+    // never leave a blank canvas: say what happened instead
+    if (seq === state.renderSeq) {
+      clear(cardsEl);
+      clear(roomsEl);
+      clear(calloutsEl);
+      clear(edgesSvg);
+      empty.hidden = false;
+      empty.appendChild(el('h2', null, 'This view could not be drawn'));
+      empty.appendChild(el('p', null, 'Something in the map data confused the layout. Try another view, or rebuild the map.'));
+      markReady();
+    }
+  } finally {
+    measure.remove();
   }
-  for (const room of spec.rooms) {
-    const p = positions.get(room.key);
-    if (!p) continue;
-    const label2 = roomLabelEl(room);
-    label2.style.left = (p.x + 14) + 'px';
-    label2.style.top = (p.y + 12) + 'px';
-    label2.style.maxWidth = Math.max(140, p.w - 28) + 'px';
-    roomsEl.appendChild(label2);
-  }
-  drawEdges(spec, laidEdges, positions);
-  layer.classList.remove('measuring');
-  applyHighlight();
-  renderCallouts();
-  if (state.autoFit) fitView(false);
-  else applyTransform(false);
-  markReady();
+}
+
+/* Wrapper: measures how long a layout takes, for the performance budget. */
+async function renderCanvas() {
+  const t0 = performance.now();
+  await renderCanvasInner();
+  try { performance.measure('dbplan-layout', { start: t0, end: performance.now() }); } catch (e) { /* older engines */ }
 }
 
 function markReady() {
@@ -1133,6 +2798,9 @@ function applyHighlight() {
     card.classList.toggle('impact', !!impact && keep.has(id) && id !== impact);
     card.classList.toggle('ask-hit', askIds.has(id));
   }
+  // the All tables view manages its own lines: faint base routes plus
+  // the focused table's lines routed around the cards
+  if (state.view.kind === 'all' && selGroup) { applyEdgeFocus(); return; }
   for (const [key, g] of edgeEls) {
     const e = edgeData.get(key);
     if (!e) continue;
@@ -1145,33 +2813,128 @@ function applyHighlight() {
 
 /* ---------------------------------------------------------------- callouts */
 
+/* Point on the boundary of rect r in the direction of `toward`. */
+function edgePoint(r, toward) {
+  const cx = r.x + r.w / 2;
+  const cy = r.y + r.h / 2;
+  const dx = toward.x - cx;
+  const dy = toward.y - cy;
+  if (!dx && !dy) return { x: cx, y: cy };
+  const sx = dx ? (r.w / 2) / Math.abs(dx) : Infinity;
+  const sy = dy ? (r.h / 2) / Math.abs(dy) : Infinity;
+  const s = Math.min(sx, sy);
+  return { x: cx + dx * s, y: cy + dy * s };
+}
+
+/* Callouts sit in free space beside the table they talk about, never on
+   top of it or another card of the story, with a short leader line. */
 function renderCallouts() {
   clear(calloutsEl);
+  state.calloutBoxes = [];
   const L = state.layout;
-  if (!L) return;
+  if (!L || !state.callouts.length) return;
+  const spec = state.lastSpec;
+  const cardRects = new Map();
+  const roomTitles = [];
+  if (spec) {
+    for (const c of spec.cards) {
+      if (!c.table) continue;
+      const p = L.positions.get(c.key);
+      if (p) cardRects.set(c.table, { x: p.x, y: p.y, w: p.w, h: p.h });
+    }
+    for (const room of spec.rooms) {
+      const p = L.positions.get(room.key);
+      if (p) roomTitles.push({ x: p.x + 8, y: p.y + 4, w: Math.min(p.w - 16, 360), h: 48 });
+    }
+  }
+  // cards of the story must never be covered
+  const story = new Set();
+  if (state.player) for (const st of state.player.steps) story.add(st.table);
+  for (const t of state.ask.tables) story.add(t.id);
+  const placed = [];
+  const leaders = svgEl('svg', { class: 'leaders', width: L.w, height: L.h });
+  calloutsEl.appendChild(leaders);
+  const CW = 240;
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
   for (const c of state.callouts) {
     const p = L.positions.get('n:' + c.table);
     if (!p) continue;
     const box = el('div', 'callout');
-    box.appendChild(el('div', 'callout-title', c.title || ''));
+    // the player keeps the title and the step count; the callout carries
+    // the note, so the text is not written twice
+    if (c.kind !== 'player' && c.title) box.appendChild(el('div', 'callout-title', c.title));
     if (c.note) box.appendChild(el('div', 'callout-note', c.note));
     if (c.action) box.appendChild(el('div', 'callout-action', c.action));
-    let x = p.x + p.w + 16;
-    if (x + 240 > L.w) x = Math.max(0, p.x - 240 - 16);
-    box.style.left = x + 'px';
-    box.style.top = p.y + 'px';
+    box.style.left = '-9999px';
+    box.style.top = '0px';
     calloutsEl.appendChild(box);
+    const CH = box.offsetHeight || 60;
+    const hard = new Set(story);
+    hard.add(c.table);
+    // candidate spots around the table, near to far, in eight directions
+    const cands = [];
+    for (const dist of [18, 70, 140, 220, 320]) {
+      for (const d of dirs) {
+        let x;
+        let y;
+        if (d[0] && d[1]) {
+          x = d[0] > 0 ? p.x + p.w + dist : p.x - CW - dist;
+          y = d[1] > 0 ? p.y + p.h + dist : p.y - CH - dist;
+        } else if (d[0]) {
+          x = d[0] > 0 ? p.x + p.w + dist : p.x - CW - dist;
+          y = p.y + p.h / 2 - CH / 2;
+        } else {
+          x = p.x + p.w / 2 - CW / 2;
+          y = d[1] > 0 ? p.y + p.h + dist : p.y - CH - dist;
+        }
+        cands.push({ x, y, dist });
+      }
+    }
+    let bestBox = null;
+    let bestScore = Infinity;
+    for (const cd of cands) {
+      const r = { x: cd.x, y: cd.y, w: CW, h: CH };
+      let score = cd.dist * 0.01; // prefer spots near the table
+      if (r.x < 0 || r.y < 0 || r.x + CW > L.w || r.y + CH > L.h) score += 1e6;
+      for (const [tid, cr] of cardRects) {
+        const ov = overlapArea(r, { x: cr.x - 6, y: cr.y - 6, w: cr.w + 12, h: cr.h + 12 });
+        if (!ov) continue;
+        score += hard.has(tid) ? 1e6 + ov : ov;
+      }
+      for (const rt of roomTitles) score += 0.5 * overlapArea(r, rt);
+      for (const a of placed) score += 2 * overlapArea(r, a);
+      if (score < bestScore) { bestScore = score; bestBox = r; }
+    }
+    // keep the callout on the drawn map
+    bestBox.x = clamp(bestBox.x, 0, Math.max(0, L.w - CW));
+    bestBox.y = clamp(bestBox.y, 0, Math.max(0, L.h - CH));
+    box.style.left = bestBox.x + 'px';
+    box.style.top = bestBox.y + 'px';
+    placed.push(bestBox);
+    state.calloutBoxes.push(bestBox);
+    // short leader line from the callout to the table
+    const from = edgePoint(bestBox, { x: p.x + p.w / 2, y: p.y + p.h / 2 });
+    const to = edgePoint({ x: p.x, y: p.y, w: p.w, h: p.h }, { x: bestBox.x + CW / 2, y: bestBox.y + CH / 2 });
+    leaders.appendChild(svgEl('line', { class: 'leader', x1: from.x, y1: from.y, x2: to.x, y2: to.y }));
   }
 }
 
 /* ---------------------------------------------------------------- selection and navigation */
 
+let focusReturn = null;
+
+/* Remember where focus came from so closing the panel can give it back.
+   Body is not a useful target; an explicit element wins. */
+function rememberFocus(el) {
+  if (el && el !== document.body && typeof el.focus === 'function') focusReturn = el;
+}
+
 function selectTable(id) {
   const t = byId.get(id);
   if (!t) return;
   const needView = !viewIncludes(id);
+  if (!state.panel) rememberFocus(document.activeElement);
   state.sel = id;
-  state.selArea = null;
   state.impact = null;
   state.panel = { kind: 'table', id };
   if (needView) {
@@ -1179,7 +2942,9 @@ function selectTable(id) {
     if (area) state.view = { kind: 'area', area };
     else state.view = { kind: 'all', area: null };
     state.autoFit = true;
+    state.compact = false;
     navigate(() => {});
+    focusPanel(panelEl);
     return;
   }
   const h = hashFor();
@@ -1189,19 +2954,22 @@ function selectTable(id) {
   renderBreadcrumb();
   renderCallouts();
   panelEl.hidden = false;
+  focusPanel(panelEl);
+  afterPanelToggle();
   announce(label(t) + ' selected');
 }
 
 function openArea(id) {
   if (!areaById.has(id)) return;
-  state.selArea = null;
   state.panel = null;
   navigate((s) => { s.view = { kind: 'area', area: id }; s.sel = null; });
 }
 
 function openOverview() {
   state.panel = null;
-  navigate((s) => { s.view = areas.length > 1 ? { kind: 'overview', area: null } : { kind: 'all', area: null }; s.sel = null; });
+  if (areas.length > 1) navigate((s) => { s.view = { kind: 'overview', area: null }; s.sel = null; });
+  else if (areas.length === 1) navigate((s) => { s.view = { kind: 'area', area: areas[0].id }; s.sel = null; });
+  else openAll();
 }
 
 function openAll() {
@@ -1223,13 +2991,24 @@ function announce(text) {
 /* ---------------------------------------------------------------- panel */
 
 function openPanel(p) {
+  if (!state.panel) rememberFocus(document.activeElement);
   state.panel = p;
   renderPanel();
   panelEl.hidden = false;
-  panelEl.focus({ preventScroll: true });
+  focusPanel(panelEl);
+  afterPanelToggle();
+}
+
+/* Focus moves to the panel heading, not the container: no ring around
+   the whole panel, and Tab continues into its controls. */
+function focusPanel(root) {
+  const h = root.querySelector('.panel-title');
+  if (h) h.focus({ preventScroll: true });
+  else root.focus({ preventScroll: true });
 }
 
 function closePanel() {
+  const had = !!state.panel;
   state.panel = null;
   state.impact = null;
   panelEl.hidden = true;
@@ -1241,12 +3020,20 @@ function closePanel() {
     applyHighlight();
     renderBreadcrumb();
   }
+  if (had && focusReturn && document.contains(focusReturn) && typeof focusReturn.focus === 'function') {
+    focusReturn.focus({ preventScroll: true });
+  }
+  focusReturn = null;
+  afterPanelToggle();
 }
 
-function panelHead(title, real, summary, badges) {
+function panelHead(title, real, summary, badges, onClose) {
   const head = el('div', 'panel-head');
   const text = el('div', 'panel-head-text');
-  text.appendChild(el('div', 'panel-title', title));
+  const titleEl = el('div', 'panel-title', title);
+  // focus lands on the heading, so no ring is drawn around the container
+  titleEl.tabIndex = -1;
+  text.appendChild(titleEl);
   if (real) text.appendChild(el('div', 'panel-real', real));
   if (summary) text.appendChild(el('div', 'panel-summary', summary));
   if (badges && badges.length) {
@@ -1261,7 +3048,7 @@ function panelHead(title, real, summary, badges) {
   const svg = svgEl('svg', { class: 'icon', viewBox: '0 0 16 16', width: '13', height: '13' });
   svg.appendChild(svgEl('path', { class: 'icon-stroke', d: 'M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5' }));
   close.appendChild(svg);
-  close.addEventListener('click', closePanel);
+  close.addEventListener('click', onClose || closePanel);
   head.appendChild(close);
   return head;
 }
@@ -1292,7 +3079,6 @@ function renderPanel() {
   clear(panelEl);
   const p = state.panel;
   if (p.kind === 'table') renderTablePanel(byId.get(p.id));
-  else if (p.kind === 'area') renderAreaPanel(areaById.get(p.id));
   else if (p.kind === 'health') renderHealthPanel();
   else if (p.kind === 'recent') renderRecentPanel();
   else if (p.kind === 'journeys') renderJourneysPanel();
@@ -1380,11 +3166,15 @@ function renderTablePanel(t) {
       s.appendChild(document.createTextNode('.'));
     } else {
       const verb = r.label || 'links to';
+      const active = labelIsActive(verb);
       s.appendChild(document.createTextNode('Each ' + low(singular(label(t))) + ' '));
-      s.appendChild(document.createTextNode(r.optional ? 'can be ' : 'is '));
-      s.appendChild(document.createTextNode(verb + ' one '));
+      if (active) {
+        s.appendChild(document.createTextNode(verb + ' one '));
+      } else {
+        s.appendChild(document.createTextNode((r.optional ? 'can be ' : 'is ') + verb + ' one '));
+      }
       s.appendChild(linkButton(low(singular(label(to))), () => selectTable(to.id)));
-      s.appendChild(document.createTextNode('.'));
+      s.appendChild(document.createTextNode(active && r.optional ? ' (optional).' : '.'));
     }
     sentences.appendChild(s);
   }
@@ -1401,7 +3191,8 @@ function renderTablePanel(t) {
       s.appendChild(linkButton(low(singular(label(from))), () => selectTable(from.id)));
       s.appendChild(document.createTextNode('.'));
     } else {
-      s.appendChild(document.createTextNode('A ' + low(singular(label(t))) + ' can have many '));
+      const subj = low(singular(label(t)));
+      s.appendChild(document.createTextNode(cap(article(subj)) + subj + ' can have many '));
       s.appendChild(linkButton(low(plural(label(from))), () => selectTable(from.id)));
       s.appendChild(document.createTextNode(r.optional ? ' (optional).' : '.'));
     }
@@ -1419,7 +3210,9 @@ function renderTablePanel(t) {
     const used = section('Used by');
     for (const u of t.usedBy) {
       const row = el('div', 'usage-row');
-      row.appendChild(el('span', 'usage-op', tag(u.op, u.op === 'delete' ? 'high' : u.op === 'write' ? 'medium' : 'plain')));
+      const opWrap = el('span', 'usage-op');
+      opWrap.appendChild(tag(u.op, u.op === 'delete' ? 'high' : u.op === 'write' ? 'medium' : 'plain'));
+      row.appendChild(opWrap);
       const path = el('span', 'usage-path', u.file);
       path.title = u.file;
       row.appendChild(path);
@@ -1560,53 +3353,35 @@ function accessSection(t) {
 }
 
 function findingCard(f, inTable) {
-  const card = el('div', 'finding ' + f.severity);
+  const card = el('div', 'finding');
   const title = el('div', 'finding-title');
-  title.appendChild(tag(f.severity, f.severity === 'high' ? 'high' : f.severity === 'medium' ? 'medium' : 'low'));
+  // within a severity group the group title carries the colour; a single
+  // finding in a table panel keeps its own tag
+  if (inTable) title.appendChild(tag(f.severity, f.severity === 'high' ? 'high' : f.severity === 'medium' ? 'medium' : 'low'));
   title.appendChild(el('span', null, f.title));
   card.appendChild(title);
   if (f.detail) card.appendChild(el('div', 'finding-detail', f.detail));
   const acts = el('div', 'finding-actions');
   if (f.table && byId.has(f.table) && !inTable) {
-    acts.appendChild(smallButton('Show on map', () => selectTable(f.table)));
+    acts.appendChild(linkButton('Show on map', () => selectTable(f.table)));
   }
   if (f.fix) {
-    const cp = smallButton('Copy fix request', () => copyText(f.fix, cp));
+    const cp = linkButton('Copy fix request', () => copyText(f.fix, cp));
     acts.appendChild(cp);
   }
   const dismissed = state.dismissed.has(f.id);
-  acts.appendChild(smallButton(dismissed ? 'Restore' : 'Not a problem', () => {
+  const qb = el('button', 'quiet-btn', dismissed ? 'Restore' : 'Not a problem');
+  qb.type = 'button';
+  qb.addEventListener('click', () => {
     if (dismissed) state.dismissed.delete(f.id); else state.dismissed.add(f.id);
     store.set('dbplan.dismissed', JSON.stringify(Array.from(state.dismissed)));
     renderPanel();
     renderHealthCount();
     renderCanvas();
-  }));
+  });
+  acts.appendChild(qb);
   card.appendChild(acts);
   return card;
-}
-
-function renderAreaPanel(a) {
-  if (!a) { closePanel(); return; }
-  const ts = (a.tables || []).map(id => byId.get(id)).filter(Boolean);
-  panelEl.appendChild(panelHead(a.name, null, a.summary, [tag(ts.length + (ts.length === 1 ? ' table' : ' tables'), 'plain')]));
-  const body = el('div', 'panel-body');
-  const acts = section(null);
-  const row = el('div', 'panel-actions');
-  row.appendChild(smallButton('Open area on the map', () => openArea(a.id)));
-  acts.appendChild(row);
-  body.appendChild(acts);
-  const sec = section('Tables in this area');
-  const list = el('div', 'sentence-list');
-  for (const t of ts) {
-    const s = el('div', 'sentence');
-    s.appendChild(linkButton(label(t), () => selectTable(t.id)));
-    if (t.summary) s.appendChild(el('span', 'muted', ' · ' + t.summary));
-    list.appendChild(s);
-  }
-  sec.appendChild(list);
-  body.appendChild(sec);
-  panelEl.appendChild(body);
 }
 
 function renderHealthPanel() {
@@ -1635,7 +3410,11 @@ function renderHealthPanel() {
     for (const sev of ['high', 'medium', 'low']) {
       const group = active.filter(f => f.severity === sev);
       if (!group.length) continue;
-      const sec = section(sev === 'high' ? 'High' : sev === 'medium' ? 'Medium' : 'Low');
+      const sec = section(null);
+      const h = el('h3');
+      h.appendChild(el('span', 'sev-dot ' + sev));
+      h.appendChild(document.createTextNode(sev === 'high' ? 'High' : sev === 'medium' ? 'Medium' : 'Low'));
+      sec.appendChild(h);
       for (const f of group) sec.appendChild(findingCard(f, false));
       body.appendChild(sec);
     }
@@ -1667,7 +3446,7 @@ function renderHealthPanel() {
   if (drifts.length) {
     const sec = section('Differences with the real database');
     for (const d of drifts) {
-      const card = el('div', 'finding medium');
+      const card = el('div', 'finding');
       card.appendChild(el('div', 'finding-title', d.title));
       if (d.detail) card.appendChild(el('div', 'finding-detail', d.detail));
       if (d.table && byId.has(d.table)) {
@@ -1735,7 +3514,11 @@ function renderJourneysPanel() {
     if (j.summary) text.appendChild(el('div', 'journey-summary', j.summary));
     text.appendChild(el('div', 'journey-summary', (j.steps || []).length + ' steps'));
     row.appendChild(text);
-    row.appendChild(smallButton('Play', () => startPlayer('journey', j.name, j.steps || [])));
+    row.appendChild(smallButton('Play', () => {
+      // starting a journey closes the Journeys panel
+      if (state.panel && state.panel.kind === 'journeys') closePanel();
+      startPlayer('journey', j.name, j.steps || []);
+    }));
     sec.appendChild(row);
   }
   body.appendChild(sec);
@@ -1790,20 +3573,18 @@ function renderChrome() {
 
 function renderViewSwitch() {
   const vs = $('#view-switch');
+  if (!vs) return;
   clear(vs);
-  const btn = (kind, text, fn) => {
+  const btn = (text, fn, pressed) => {
     const b = el('button', null, text);
     b.type = 'button';
-    b.setAttribute('aria-pressed', state.view.kind === kind ? 'true' : 'false');
+    b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
     b.addEventListener('click', fn);
     return b;
   };
-  if (areas.length > 1) vs.appendChild(btn('overview', 'Areas', openOverview));
-  if (state.view.kind === 'area' && areaById.has(state.view.area)) {
-    vs.appendChild(btn('area', areaById.get(state.view.area).name, () => {}));
-  }
-  vs.appendChild(btn('all', 'All tables', openAll));
-  if (state.view.kind === 'recent') vs.appendChild(btn('recent', 'Recent work', openRecent));
+  const v = state.view.kind;
+  if (areas.length) vs.appendChild(btn('Areas', openOverview, v === 'overview' || v === 'area'));
+  vs.appendChild(btn('All tables', openAll, v === 'all'));
   vs.hidden = !vs.childNodes.length;
 }
 
@@ -1981,6 +3762,7 @@ $('#search-overlay').addEventListener('click', (e) => { if (e.target === $('#sea
 
 function startPlayer(kind, title, steps) {
   if (!steps || !steps.length) return;
+  if (kind !== 'tour') hideTourOffer(false);
   state.player = { kind, title, steps, i: 0 };
   renderPlayer();
   gotoStep(0);
@@ -2012,11 +3794,41 @@ async function gotoStep(i) {
     await renderCanvas();
   }
   state.callouts = state.callouts.filter(c => c.kind !== 'player');
-  state.callouts.push({ kind: 'player', table: step.table, title: step.title, note: step.note, action: step.action });
+  // on phones there is no room for a callout: the note stays in the player
+  if (!isTouchLayout()) {
+    state.callouts.push({ kind: 'player', table: step.table, note: step.note, action: step.action });
+  }
   renderCallouts();
   centerOnTable(step.table);
+  keepCalloutVisible();
   renderPlayer();
   announce('Step ' + (p.i + 1) + ' of ' + p.steps.length + ': ' + (step.title || ''));
+}
+
+/* Pan the smallest amount that brings the callouts into the free space. */
+function keepCalloutVisible() {
+  const L = state.layout;
+  if (!L || !state.calloutBoxes.length) return;
+  const f = freeRect();
+  const t = state.transform;
+  const m = 16;
+  let dx = 0;
+  let dy = 0;
+  for (const b of state.calloutBoxes) {
+    const x0 = t.x + b.x * t.k;
+    const y0 = t.y + b.y * t.k;
+    const x1 = x0 + b.w * t.k;
+    const y1 = y0 + b.h * t.k;
+    if (x0 < f.x + m) dx = Math.min(dx, f.x + m - x0);
+    else if (x1 > f.x + f.w - m) dx = Math.max(dx, f.x + f.w - m - x1);
+    if (y0 < f.y + m) dy = Math.min(dy, f.y + m - y0);
+    else if (y1 > f.y + f.h - m) dy = Math.max(dy, f.y + f.h - m - y1);
+  }
+  if (dx || dy) {
+    t.x += dx;
+    t.y += dy;
+    applyTransform(true);
+  }
 }
 
 function renderPlayer() {
@@ -2026,7 +3838,13 @@ function renderPlayer() {
   bar.hidden = false;
   const step = p.steps[p.i] || {};
   $('#player-title').textContent = p.title + (step.title ? ' · ' + step.title : '');
-  $('#player-note').textContent = step.note || '';
+  // the player keeps the title and the step count; the note lives in the
+  // callout beside the table. On phones, where there is no callout, the
+  // note lives here instead.
+  const note = $('#player-note');
+  const showNote = isTouchLayout();
+  note.hidden = !showNote;
+  note.textContent = showNote ? (step.note || '') : '';
   $('#player-status').textContent = 'Step ' + (p.i + 1) + ' of ' + p.steps.length;
   $('#player-prev').disabled = p.i === 0;
   $('#player-next').disabled = p.i >= p.steps.length - 1;
@@ -2037,42 +3855,41 @@ $('#player-next').addEventListener('click', () => { if (state.player) gotoStep(s
 $('#player-close').addEventListener('click', closePlayer);
 
 function startTour() {
-  store.set('dbplan.tourOffered', '1');
-  hideToast();
+  hideTourOffer(true);
   startPlayer('tour', 'Start here', tour);
 }
 
-/* ---------------------------------------------------------------- toast */
-
-let toastTimer = null;
-function showToast(text, actions) {
-  const toast = $('#toast');
-  clear(toast);
-  toast.appendChild(el('span', 'toast-text', text));
-  for (const a of actions || []) {
-    const b = el('button', 'btn small', a.label);
-    b.type = 'button';
-    b.addEventListener('click', a.fn);
-    toast.appendChild(b);
-  }
-  toast.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, 15000);
+/* The tour offer sits above the ask bar in the bottom stack, same width,
+   one line, with a close cross. Offered once, never a blocking modal. */
+function showTourOffer() {
+  const offer = $('#tour-offer');
+  if (!offer || !tour.length) return;
+  if (store.get('dbplan.tourOffered', null)) return;
+  const text = $('#tour-offer-text');
+  if (text) text.textContent = 'New here? Take the short tour of this map.';
+  offer.hidden = false;
+  afterPanelToggle();
 }
-function hideToast() {
-  $('#toast').hidden = true;
-  clearTimeout(toastTimer);
+function hideTourOffer(persist) {
+  const offer = $('#tour-offer');
+  if (offer) offer.hidden = true;
+  if (persist) store.set('dbplan.tourOffered', '1');
+  afterPanelToggle();
 }
 
 /* ---------------------------------------------------------------- ask */
 
 function renderAskBar() {
   const bar = $('#ask-bar');
+  if (!bar) return; // exported pages have no ask bar
   if (exported) { bar.hidden = true; return; }
   bar.hidden = false;
-  $('#ask-stop').hidden = !state.ask.busy;
-  $('#ask-send').hidden = state.ask.busy;
-  $('#ask-input').disabled = state.ask.busy;
+  const stop = $('#ask-stop');
+  const send = $('#ask-send');
+  const input = $('#ask-input');
+  if (stop) stop.hidden = !state.ask.busy;
+  if (send) send.hidden = state.ask.busy;
+  if (input) input.disabled = state.ask.busy;
 }
 
 function showAskPanel() {
@@ -2087,7 +3904,7 @@ function closeAskPanel() {
 function askUnavailable(q) {
   showAskPanel();
   clear(askPanelEl);
-  askPanelEl.appendChild(panelHead('Ask', null, null, null));
+  askPanelEl.appendChild(panelHead('Ask', null, null, null, closeAskPanel));
   const body = el('div', 'panel-body');
   body.appendChild(el('p', null, 'Asking needs the local server. Run node dbplan/serve.mjs in the project folder, then open the address it prints.'));
   if (q) {
@@ -2097,13 +3914,13 @@ function askUnavailable(q) {
     body.appendChild(acts);
   }
   askPanelEl.appendChild(body);
-  askPanelEl.focus({ preventScroll: true });
+  focusPanel(askPanelEl);
 }
 
 function askError(message) {
   showAskPanel();
   clear(askPanelEl);
-  askPanelEl.appendChild(panelHead('Ask', null, null, null));
+  askPanelEl.appendChild(panelHead('Ask', null, null, null, closeAskPanel));
   const body = el('div', 'panel-body');
   body.appendChild(el('p', null, message));
   askPanelEl.appendChild(body);
@@ -2185,7 +4002,7 @@ function showAnswer(obj) {
   if (state.ask.history.length > 12) state.ask.history.shift();
   showAskPanel();
   clear(askPanelEl);
-  askPanelEl.appendChild(panelHead('Answer', null, null, null));
+  askPanelEl.appendChild(panelHead('Answer', null, null, null, closeAskPanel));
   const body = el('div', 'panel-body');
   if (q) body.appendChild(el('div', 'ask-question', q));
   const md = el('div', 'md');
@@ -2193,7 +4010,7 @@ function showAnswer(obj) {
   body.appendChild(md);
   body.appendChild(el('div', 'ask-meta', 'Ask a follow-up below. The conversation stays in this tab.'));
   askPanelEl.appendChild(body);
-  askPanelEl.focus({ preventScroll: true });
+  focusPanel(askPanelEl);
 
   const mentioned = (obj.tables || []).filter(t => byId.has(t.id));
   state.ask.tables = mentioned;
@@ -2218,8 +4035,10 @@ function showAnswer(obj) {
   if (steps.length) startPlayer('ask', 'From your question', steps);
 }
 
-$('#ask-form').addEventListener('submit', (e) => { e.preventDefault(); askSubmit(); });
-$('#ask-stop').addEventListener('click', () => { if (state.ask.ctrl) state.ask.ctrl.abort(); });
+const askForm = $('#ask-form');
+if (askForm) askForm.addEventListener('submit', (e) => { e.preventDefault(); askSubmit(); });
+const askStop = $('#ask-stop');
+if (askStop) askStop.addEventListener('click', () => { if (state.ask.ctrl) state.ask.ctrl.abort(); });
 
 /* small markdown renderer: builds DOM nodes, never innerHTML with data */
 function renderMarkdown(text, container) {
@@ -2343,22 +4162,18 @@ function buildExport() {
   for (const t of p.tables) t.usedBy = [];
   p.warnings = [];
 
-  const clone = document.documentElement.cloneNode(true);
-  const tokenMeta2 = clone.querySelector('meta[name="dbplan-token"]');
+  const doc = new DOMParser().parseFromString(pristineHTML, 'text/html');
+  const root = doc.documentElement;
+  root.setAttribute('data-theme', document.documentElement.dataset.theme || 'light');
+  const tokenMeta2 = doc.querySelector('meta[name="dbplan-token"]');
   if (tokenMeta2) tokenMeta2.remove();
-  for (const sel of ['#layer', '#panel', '#ask-panel', '#breadcrumb', '#player', '#toast',
-    '#search-overlay', '#export-dialog', '#help-dialog', '#menu-pop', '#canvas-empty',
-    '#view-switch', '#ask-progress', '#sr-status', '#health-count', '#project-name']) {
-    const node = clone.querySelector(sel);
-    if (node) clear(node);
-  }
-  for (const node of Array.from(clone.querySelectorAll('[style]'))) node.removeAttribute('style');
-  clone.removeAttribute('data-ready');
-  const planEl = clone.querySelector('#plan');
+  const planEl = doc.querySelector('#plan');
   if (planEl) planEl.textContent = JSON.stringify(p).replace(/</g, '\\u003c');
-  const askBar = clone.querySelector('#ask-bar');
-  if (askBar) askBar.remove();
-  return '<!DOCTYPE html>\n' + clone.outerHTML;
+  for (const sel of ['#ask-bar', '#tour-offer']) {
+    const node = doc.querySelector(sel);
+    if (node) node.remove();
+  }
+  return '<!DOCTYPE html>\n' + root.outerHTML;
 }
 
 $('#export-go').addEventListener('click', () => {
@@ -2394,6 +4209,9 @@ function renderHelp() {
     if (!isNaN(d)) body.appendChild(el('p', null, 'Map built ' + d.toLocaleString() + '.'));
   }
   body.appendChild(el('p', null, 'Everything on this page comes from one file. Nothing is sent anywhere unless you ask a question through the local server.'));
+  if (areas.length > 1) {
+    body.appendChild(el('p', null, 'The overview is a floor plan: each room is an area, and the number on a line between two rooms counts the links between them. Click a table name in a room to open that area with the table selected.'));
+  }
   const h = el('p', null, 'Keys');
   h.style.fontWeight = '600';
   body.appendChild(h);
@@ -2414,6 +4232,24 @@ function renderHelp() {
     list.appendChild(row);
   }
   body.appendChild(list);
+  // the markers on the cards, in the same shapes the cards use
+  const mh = el('p', null, 'Markers on the cards');
+  mh.style.fontWeight = '600';
+  body.appendChild(mh);
+  const mlist = el('div', 'sentence-list marker-legend');
+  const marker = (cls, words) => {
+    const row = el('div', 'sentence');
+    const m = el('span', 'col-mark');
+    m.appendChild(el('span', 'col-flag ' + cls));
+    row.appendChild(m);
+    row.appendChild(el('span', null, words));
+    mlist.appendChild(row);
+  };
+  marker('pk', 'Primary key: identifies one row.');
+  marker('fk', 'Foreign key: links to a row in another table.');
+  marker('uq', 'Unique: no two rows share this value.');
+  body.appendChild(mlist);
+  body.appendChild(el('p', 'muted', 'In Developer mode the cards show real names and column types; the constraint words are in the details panel and in each row\'s tooltip.'));
 }
 
 function openHelp() {
@@ -2508,6 +4344,10 @@ document.addEventListener('keydown', (e) => {
 
 $('#btn-search').addEventListener('click', openSearch);
 $('#btn-tour').addEventListener('click', startTour);
+const tourOfferStart = $('#tour-offer-start');
+if (tourOfferStart) tourOfferStart.addEventListener('click', startTour);
+const tourOfferClose = $('#tour-offer-close');
+if (tourOfferClose) tourOfferClose.addEventListener('click', () => hideTourOffer(true));
 $('#btn-journeys').addEventListener('click', () => openPanel({ kind: 'journeys' }));
 $('#btn-health').addEventListener('click', () => openPanel({ kind: 'health' }));
 $('#btn-recent').addEventListener('click', openRecent);
@@ -2540,8 +4380,8 @@ function boot() {
     if (!location.hash) {
       try { history.replaceState(null, '', hashFor()); } catch (e) { location.hash = hashFor(); }
     }
-    applyHash();
-    if (!ready) renderAll();
+    const rendered = applyHash();
+    if (!rendered && !ready) renderAll();
   };
   // Measure cards only once the real fonts are in, otherwise every height is wrong.
   if (document.fonts && document.fonts.ready) {
@@ -2567,13 +4407,9 @@ function boot() {
     } catch (e) { /* no live reload */ }
   }
 
+  watchCanvas();
   if (tour.length && !store.get('dbplan.tourOffered', null)) {
-    setTimeout(() => {
-      showToast('New here? Take the short tour of this map.', [
-        { label: 'Start tour', fn: startTour },
-        { label: 'Not now', fn: () => { store.set('dbplan.tourOffered', '1'); hideToast(); } },
-      ]);
-    }, 600);
+    setTimeout(showTourOffer, 600);
   }
 }
 

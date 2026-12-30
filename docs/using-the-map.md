@@ -22,7 +22,7 @@ Below a zoom of about 0.5 the cards collapse to names only, keeping the overview
 
 - **Overview** (when the database has more than one area): each area is a room on a floor plan. The number on a line between two rooms counts the links between them. Click a table name inside a room to open that area with the table selected.
 - **Area view**: the tables of one area, with the tables from other areas that point at them on the left and the ones they point at on the right.
-- **All tables**: every table on one board, whatever its area.
+- **All tables**: every table on one board, whatever its area. The lines between tables stay faint and quiet until you select a table or rest the pointer on a card: then only that table's own lines are drawn in full ink, routed around the cards, and every other line fades back.
 - **Recent work**: appears when there is recent work to show. The changed tables on one board, with what was asked and a note on each.
 
 The browser address tracks your position, so any view can be bookmarked or linked.

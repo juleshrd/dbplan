@@ -35,6 +35,7 @@
       <span id="project-name" class="project-name"></span>
     </div>
     <nav id="breadcrumb" data-testid="breadcrumb" aria-label="Breadcrumb"></nav>
+    <div id="view-switch" class="view-switch" role="group" aria-label="Map view"></div>
     <div id="topbar-actions" class="topbar-actions">
       <button type="button" id="btn-search" class="tbtn" data-testid="search-button" aria-label="Search (slash or Control K)">
         <svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" class="icon-stroke"/><path d="M10.5 10.5 L14 14" class="icon-stroke"/></svg>
@@ -73,7 +74,6 @@
         <div id="cards"></div>
         <div id="callouts"></div>
       </div>
-      <div id="view-switch" class="view-switch" role="group" aria-label="Map view"></div>
       <div id="zoom-controls" class="zoom-controls" role="group" aria-label="Zoom">
         <button type="button" id="zoom-in" data-testid="zoom-in" aria-label="Zoom in">+</button>
         <button type="button" id="zoom-out" data-testid="zoom-out" aria-label="Zoom out">-</button>
@@ -81,28 +81,38 @@
       </div>
       <div id="canvas-empty" class="canvas-empty" hidden></div>
 
-      <div id="player" data-testid="player" class="player" hidden role="region" aria-label="Guided tour">
-        <div class="player-text">
-          <div id="player-title" class="player-title"></div>
-          <div id="player-note" class="player-note" aria-live="polite"></div>
-        </div>
-        <div class="player-controls">
-          <span id="player-status" class="player-status"></span>
-          <button type="button" id="player-prev" class="btn">Previous</button>
-          <button type="button" id="player-next" data-testid="player-next" class="btn">Next</button>
-          <button type="button" id="player-close" class="btn icon-only" aria-label="Close tour">
-            <svg class="icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false"><path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5" class="icon-stroke"/></svg>
+      <div id="bottom-stack">
+        <div id="tour-offer" class="tour-offer" hidden>
+          <span id="tour-offer-text" class="tour-offer-text"></span>
+          <button type="button" id="tour-offer-start" class="linkish tour-offer-start">Start tour</button>
+          <button type="button" id="tour-offer-close" class="tour-offer-close" aria-label="Dismiss">
+            <svg class="icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5" class="icon-stroke"/></svg>
           </button>
         </div>
-      </div>
 
-      <div id="ask-bar" class="ask-bar">
-        <form id="ask-form" autocomplete="off">
-          <input type="text" id="ask-input" data-testid="ask-input" placeholder="Ask about your data..." aria-label="Ask about your data" maxlength="4000">
-          <button type="submit" id="ask-send" class="btn primary">Ask</button>
-          <button type="button" id="ask-stop" class="btn" hidden>Stop</button>
-        </form>
-        <div id="ask-progress" class="ask-progress" aria-live="polite" hidden></div>
+        <div id="player" data-testid="player" class="player" hidden role="region" aria-label="Guided tour">
+          <div class="player-text">
+            <div id="player-title" class="player-title"></div>
+            <div id="player-note" class="player-note" aria-live="polite"></div>
+          </div>
+          <div class="player-controls">
+            <span id="player-status" class="player-status"></span>
+            <button type="button" id="player-prev" class="btn">Previous</button>
+            <button type="button" id="player-next" data-testid="player-next" class="btn">Next</button>
+            <button type="button" id="player-close" class="btn icon-only" aria-label="Close tour">
+              <svg class="icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false"><path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5" class="icon-stroke"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="ask-bar" class="ask-bar">
+          <form id="ask-form" autocomplete="off">
+            <input type="text" id="ask-input" data-testid="ask-input" placeholder="Ask about your data..." aria-label="Ask about your data" maxlength="4000">
+            <button type="submit" id="ask-send" class="btn primary">Ask</button>
+            <button type="button" id="ask-stop" class="btn" hidden>Stop</button>
+          </form>
+          <div id="ask-progress" class="ask-progress" aria-live="polite" hidden></div>
+        </div>
       </div>
     </div>
 
@@ -143,7 +153,6 @@
     </div>
   </div>
 
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <div id="sr-status" class="sr-only" aria-live="polite"></div>
 </div>
 
