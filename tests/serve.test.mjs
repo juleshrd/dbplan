@@ -36,9 +36,74 @@ const PAGE = '<!DOCTYPE html>\n<html><head>\n<meta name="dbplan-token" content="
 
 /* ---------------------------------------------------------------- helpers */
 
+// node:test runs t.after hooks in registration order on Node 18, 20 and 22
+// (checked against each binary), and skips every remaining hook when one
+// throws. Cleanup therefore goes through one hook per test that runs the
+// registered steps in reverse order: open requests destroyed first, then the
+// server tree stopped, then the folders removed. A step that fails is
+// reported only after the rest have run, so one failure cannot skip a stop.
+const cleanupSteps = new WeakMap();
+function onCleanup(t, step) {
+  let steps = cleanupSteps.get(t);
+  if (!steps) {
+    steps = [];
+    cleanupSteps.set(t, steps);
+    t.after(async () => {
+      let firstError = null;
+      for (const s of steps.reverse()) {
+        try { await s(); } catch (e) { if (!firstError) firstError = e; }
+      }
+      if (firstError) throw firstError;
+    });
+  }
+  steps.push(step);
+}
+
+// Windows locks a folder that a running process holds as its working
+// directory, so a removal retries the transient errors for a while.
+function removeFolder(dir) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+function taskkillTree(pid) {
+  const root = process.env.SystemRoot || process.env.systemroot || '';
+  const full = root ? path.join(root, 'System32', 'taskkill.exe') : '';
+  const program = full && fs.existsSync(full) ? full : 'taskkill';
+  return new Promise((resolve) => {
+    let k;
+    try {
+      k = spawn(program, ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch (e) { resolve(); return; }
+    const timer = setTimeout(resolve, 10000);
+    k.on('error', () => { clearTimeout(timer); resolve(); });
+    k.on('exit', () => { clearTimeout(timer); resolve(); });
+  });
+}
+
+// Stops a child process and everything it started, then waits until it is
+// gone. On Windows a signal kills only the direct child, without running its
+// exit handlers, and taskkill /T on a dead pid reaches nothing, so the whole
+// tree goes down with taskkill while the root is still alive. Elsewhere the
+// signal lets the server run its own cleanup, which stops its engine
+// children. Safe to call on a child that already exited.
+async function stopProcessTree(child, signal = 'SIGTERM') {
+  if (!child || child.pid == null) return;
+  if (child.exitCode != null || child.signalCode != null) return;
+  if (process.platform === 'win32') {
+    await taskkillTree(child.pid);
+  } else {
+    try { child.kill(signal); } catch (e) { /* already gone */ }
+  }
+  const exited = await waitExit(child, 5000).then(() => true, () => false);
+  if (exited) return;
+  if (process.platform === 'win32') await taskkillTree(child.pid);
+  else { try { child.kill('SIGKILL'); } catch (e) { /* already gone */ } }
+  await waitExit(child, 5000).catch(() => {});
+}
+
 function makeProject(t, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-serve-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  onCleanup(t, () => removeFolder(dir));
   const dbplan = path.join(dir, 'dbplan');
   fs.mkdirSync(dbplan, { recursive: true });
   fs.copyFileSync(SERVE_ASSET, path.join(dbplan, 'serve.mjs'));
@@ -68,7 +133,7 @@ process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
   log({ stdin: input });
   if (mode === 'slow') {
-    if (process.env.FAKE_PID_FILE) fs.writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
+    if (process.env.FAKE_PID_FILE) fs.appendFileSync(process.env.FAKE_PID_FILE, String(process.pid) + '\\n');
     setTimeout(() => process.exit(0), 30000);
     return;
   }
@@ -114,7 +179,7 @@ process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
   log({ stdin: input });
   if (mode === 'slow') {
-    if (process.env.FAKE_PID_FILE) fs.writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
+    if (process.env.FAKE_PID_FILE) fs.appendFileSync(process.env.FAKE_PID_FILE, String(process.pid) + '\\n');
     setTimeout(() => process.exit(0), 30000);
     return;
   }
@@ -167,7 +232,7 @@ if (mode === 'experr') {
   process.exit(1);
 }
 if (mode === 'slow') {
-  if (process.env.FAKE_PID_FILE) fs.writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
+  if (process.env.FAKE_PID_FILE) fs.appendFileSync(process.env.FAKE_PID_FILE, String(process.pid) + '\\n');
   setTimeout(() => process.exit(0), 30000);
 } else {
   const entries = [
@@ -195,7 +260,7 @@ function makeFakeBin(t, engines = ['claude', 'codex', 'vibe']) {
 
 function startServer(t, proj, opts = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-home-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  onCleanup(t, () => removeFolder(home));
   const env = {
     ...process.env,
     HOME: home,
@@ -214,22 +279,9 @@ function startServer(t, proj, opts = {}) {
   let err = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { err += d; });
-  t.after(async () => {
-    // SIGTERM first: the server's own handler kills any engine child it
-    // still has, so no fake is left running after the test file ends
-    try { child.kill('SIGTERM'); } catch (e) {}
-    await new Promise((r) => setTimeout(r, 400));
-    try { child.kill('SIGKILL'); } catch (e) {}
-    // Windows cannot deliver SIGTERM: the server dies without running its
-    // exit handlers, so kill its whole tree here and leave nothing behind
-    if (process.platform === 'win32' && child.pid) {
-      const root = process.env.SystemRoot || 'C:\\Windows';
-      try {
-        spawnSync(path.join(root, 'System32', 'taskkill.exe'),
-          ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-      } catch (e) {}
-    }
-  });
+  // pushed after the folder removals, so the reverse-order cleanup stops the
+  // server tree before any folder its children hold is removed
+  onCleanup(t, () => stopProcessTree(child));
   const portPromise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('server did not start. out=' + out + ' err=' + err)), 15000);
     const iv = setInterval(() => {
@@ -338,7 +390,7 @@ function ask(t, port, page, question, extra = {}) {
     },
     body: JSON.stringify({ question, history: extra.history || [] }),
   });
-  t.after(() => { try { handle.req.destroy(); } catch (e) {} });
+  onCleanup(t, () => { try { handle.req.destroy(); } catch (e) {} });
   return handle;
 }
 
@@ -647,7 +699,7 @@ test('engineArgv: claude, codex, vibe shapes', () => {
 test('findOnPath: PATH dirs and ~/.local/bin, with the Windows extensions', (t) => {
   const bin = makeFakeBin(t, ['claude']);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-home-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  onCleanup(t, () => removeFolder(home));
   // on Windows a program on PATH is found as its .cmd shim or .exe
   const claudeFile = process.platform === 'win32' ? path.join(bin, 'claude.cmd') : path.join(bin, 'claude');
   assert.equal(findOnPath('claude', { PATH: bin, HOME: home }), claudeFile);
@@ -661,7 +713,7 @@ test('findOnPath: PATH dirs and ~/.local/bin, with the Windows extensions', (t) 
 test('resolveEngine: flag, then plan meta, then first installed', (t) => {
   const bin = makeFakeBin(t, ['codex']);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dbplan-home-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  onCleanup(t, () => removeFolder(home));
   const oldPath = pathValue(process.env);
   const oldHome = process.env.HOME;
   setPathValue(process.env, bin);
@@ -813,7 +865,7 @@ test('empty question and broken json body get plain errors', async (t) => {
     headers: { 'content-type': 'application/json', 'x-dbplan-token': page.token, cookie: 'dbplan_page=' + page.cookie },
     body: '{ not json',
   });
-  t.after(() => { try { bad.req.destroy(); } catch (e) {} });
+  onCleanup(t, () => { try { bad.req.destroy(); } catch (e) {} });
   const endBad = await bad.ended;
   assert.ok(endBad.events.find((e) => e.event === 'error' && e.data.message.includes('could not be read')));
 });
@@ -825,7 +877,7 @@ test('live reload: writing index.html sends a reload event', async (t) => {
   const s = await startServer(t, proj, { bin: makeFakeBin(t) });
   const page = await openPage(s.port);
   const es = openSse(s.port, { path: '/api/events?token=' + encodeURIComponent(page.token) });
-  t.after(() => { try { es.req.destroy(); } catch (e) {} });
+  onCleanup(t, () => { try { es.req.destroy(); } catch (e) {} });
   await new Promise((r) => setTimeout(r, 300));
   fs.writeFileSync(path.join(proj.dbplan, 'index.html'), PAGE + '<!-- rebuilt -->\n');
   await waitFor(() => es.events.find((e) => e.event === 'reload'), 5000);
@@ -836,7 +888,7 @@ test('live reload: replacement by rename still sends reload', async (t) => {
   const s = await startServer(t, proj, { bin: makeFakeBin(t) });
   const page = await openPage(s.port);
   const es = openSse(s.port, { path: '/api/events?token=' + encodeURIComponent(page.token) });
-  t.after(() => { try { es.req.destroy(); } catch (e) {} });
+  onCleanup(t, () => { try { es.req.destroy(); } catch (e) {} });
   await new Promise((r) => setTimeout(r, 300));
   const tmp = path.join(proj.dbplan, 'index.html.tmp');
   fs.writeFileSync(tmp, PAGE + '<!-- renamed -->\n');
@@ -853,7 +905,7 @@ test('events stream needs the token, as a query parameter', async (t) => {
   assert.equal(wrong.status, 403);
   const page = await openPage(s.port);
   const es = openSse(s.port, { path: '/api/events?token=' + encodeURIComponent(page.token) });
-  t.after(() => { try { es.req.destroy(); } catch (e) {} });
+  onCleanup(t, () => { try { es.req.destroy(); } catch (e) {} });
   await waitFor(() => es.events.length > 0, 3000);
 });
 
@@ -1199,9 +1251,10 @@ test('pressing Stop (disconnect) kills the whole child process', async (t) => {
 test('one question at a time per page', async (t) => {
   const proj = makeProject(t);
   const bin = makeFakeBin(t);
+  const pidFile = path.join(proj.dir, 'child.pid');
   const s = await startServer(t, proj, {
     bin, args: ['--engine', 'claude'],
-    env: { FAKE_MODE: 'slow', DBPLAN_ASK_TIMEOUT_MS: '60000' },
+    env: { FAKE_MODE: 'slow', FAKE_PID_FILE: pidFile, DBPLAN_ASK_TIMEOUT_MS: '60000' },
   });
   const page = await openPage(s.port);
   const first = ask(t, s.port, page, 'first question');
@@ -1210,15 +1263,22 @@ test('one question at a time per page', async (t) => {
   const end = await second.ended;
   const err = end.events.find((e) => e.event === 'error');
   assert.ok(err && err.data.message.includes('already waiting'), JSON.stringify(end.events));
+  // the page pressed Stop on the first question: the server kills the engine
+  // it started, which is what lets the project folder be removed afterwards
+  await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim(), 5000);
+  const childPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
   first.req.destroy();
+  await waitFor(() => !pidAlive(childPid), 8000);
+  assert.equal(pidAlive(childPid), false, 'engine still alive after Stop');
 });
 
 test('three questions at most overall', async (t) => {
   const proj = makeProject(t);
   const bin = makeFakeBin(t);
+  const pidFile = path.join(proj.dir, 'child.pid');
   const s = await startServer(t, proj, {
     bin, args: ['--engine', 'claude'],
-    env: { FAKE_MODE: 'slow', DBPLAN_ASK_TIMEOUT_MS: '60000' },
+    env: { FAKE_MODE: 'slow', FAKE_PID_FILE: pidFile, DBPLAN_ASK_TIMEOUT_MS: '60000' },
   });
   const pages = [];
   for (let i = 0; i < 4; i++) pages.push(await openPage(s.port));
@@ -1232,7 +1292,20 @@ test('three questions at most overall', async (t) => {
   const end = await fourth.ended;
   const err = end.events.find((e) => e.event === 'error');
   assert.ok(err && err.data.message.includes('Three questions'), JSON.stringify(end.events));
+  // each question runs its own slow engine and the fake appends its pid to
+  // the file, so every engine the server started is observable here
+  const readPids = () => {
+    try {
+      return fs.readFileSync(pidFile, 'utf8').trim().split('\n')
+        .map(Number).filter((p) => p > 0);
+    } catch (e) { return []; }
+  };
+  await waitFor(() => readPids().length >= 3, 5000);
+  const pids = readPids();
+  // the pages pressed Stop: the server kills the engines it started
   for (const h of handles) h.req.destroy();
+  await waitFor(() => pids.every((p) => !pidAlive(p)), 8000);
+  assert.ok(pids.every((p) => !pidAlive(p)), 'engine still alive after Stop');
 });
 
 /* ---------------------------------------------------------------- lifecycle */
@@ -1251,10 +1324,10 @@ test('server.json is written on start and removed on exit', async (t) => {
     // --stop removes the record itself there (covered below too).
     const res = await runStop(proj);
     assert.equal(res.status, 0, res.stderr);
+    await waitExit(s.child);
   } else {
-    s.child.kill('SIGTERM');
+    await stopProcessTree(s.child);
   }
-  await waitExit(s.child);
   assert.equal(fs.existsSync(file), false);
 });
 
@@ -1284,10 +1357,10 @@ test('--stop refuses a port that is not a dbplan server', async (t) => {
     res.end(JSON.stringify({ app: 'something-else', root: '/' }));
   });
   await new Promise((r) => dummy.listen(0, '127.0.0.1', r));
-  t.after(() => dummy.close());
+  onCleanup(t, () => dummy.close());
   const port = dummy.address().port;
   const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
-  t.after(() => { try { sleeper.kill('SIGKILL'); } catch (e) {} });
+  onCleanup(t, () => stopProcessTree(sleeper, 'SIGKILL'));
   fs.mkdirSync(path.join(proj.dbplan, '.cache'), { recursive: true });
   fs.writeFileSync(path.join(proj.dbplan, '.cache', 'server.json'),
     JSON.stringify({ pid: sleeper.pid, port, startedAt: new Date().toISOString() }));

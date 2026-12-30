@@ -90,6 +90,6 @@ export function makeFakePrograms(t, programs, options = {}) {
     setPathValue(process.env, mode === 'replace' ? bin : bin + path.delimiter + oldPath);
     t.after(() => setPathValue(process.env, oldPath));
   }
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return { dir, bin, found };
 }
