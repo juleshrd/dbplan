@@ -454,6 +454,8 @@ function userZoomChanged() {
     const cx = (f.x + f.w / 2 - t.x) / t.k;
     const cy = (f.y + f.h / 2 - t.y) / t.k;
     renderCanvas().then(() => {
+      // the player re-frames its step at the end of the re-layout
+      if (state.player) return;
       const t2 = state.transform;
       t2.x = f.x + f.w / 2 - cx * t2.k;
       t2.y = f.y + f.h / 2 - cy * t2.k;
@@ -538,20 +540,48 @@ function afterPanelToggle() {
   else ensureVisible(true);
 }
 
-function centerOnTable(id) {
+/* Frame the current step of the player: the card and its callout centred
+   in the free space (between the top bar and the top of the player, minus
+   an open panel), at a readable zoom that still shows the neighbouring
+   cards. The zoom never grows past full size and never shrinks below what
+   keeps the box inside the free space, so no card of the step can end up
+   behind the player or the ask bar. */
+function frameStep() {
   const L = state.layout;
-  if (!L) return;
-  const p = L.positions.get('n:' + id);
-  if (!p) return;
+  const p = state.player;
+  if (!L || !p) return;
+  const step = p.steps[p.i];
+  if (!step) return;
+  const card = L.positions.get('n:' + step.table);
+  if (!card) return;
   const f = freeRect();
-  const k = clamp(Math.max(state.transform.k, 0.85), 0.1, 1.3);
+  // the box to frame: the card and the callout of this step, in map units
+  let x0 = card.x;
+  let y0 = card.y;
+  let x1 = card.x + card.w;
+  let y1 = card.y + card.h;
+  for (const b of state.calloutBoxes) {
+    if (b.kind !== 'player' || b.table !== step.table) continue;
+    x0 = Math.min(x0, b.x);
+    y0 = Math.min(y0, b.y);
+    x1 = Math.max(x1, b.x + b.w);
+    y1 = Math.max(y1, b.y + b.h);
+  }
+  const bw = Math.max(1, x1 - x0);
+  const bh = Math.max(1, y1 - y0);
+  const pad = 32;
+  const fitK = Math.min((f.w - 2 * pad) / bw, (f.h - 2 * pad) / bh);
+  const k = clamp(Math.min(fitK, 1.15), 0.1, 1.15);
   state.transform = {
-    x: f.x + f.w / 2 - (p.x + p.w / 2) * k,
-    y: f.y + f.h / 2 - (p.y + Math.min(p.h, 200) / 2) * k,
+    x: f.x + f.w / 2 - (x0 + bw / 2) * k,
+    y: f.y + f.h / 2 - (y0 + bh / 2) * k,
     k,
   };
   applyTransform(true);
-  userZoomChanged();
+  // sync the compact mode with the zoom, but never enter compact from
+  // here: smaller cards would change the fit and feed back into this
+  // zoom choice
+  if (state.compact || k >= COMPACT_ENTER) userZoomChanged();
 }
 
 /* pointer pan and pinch */
@@ -620,6 +650,18 @@ $('#zoom-fit').addEventListener('click', () => { state.autoFit = true; fitView(t
 
 window.addEventListener('resize', debounce(() => { if (state.autoFit) fitView(false); }, 150));
 
+/* The free space changes with the bottom stack (the ask progress line,
+   the tour offer, a longer note on phones): while the player runs,
+   re-frame the step when the stack changes size. */
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => {
+    if (!state.player) return;
+    frameStep();
+    renderCallouts();
+    frameStep();
+  }).observe($('#bottom-stack'));
+}
+
 /* The canvas also changes size when a side panel opens or closes, without
    a window resize. Re-fit (or keep the selection visible) on every change. */
 let lastCW = 0;
@@ -635,6 +677,13 @@ function watchCanvas() {
     lastCW = w;
     lastCH = h;
     if (!ready) return;
+    if (state.player) {
+      // the player frames its step in the free space the new size leaves
+      frameStep();
+      renderCallouts();
+      frameStep();
+      return;
+    }
     if (state.autoFit) {
       // the overview packs rooms for the space available, so it re-packs
       if (state.view.kind === 'overview') renderCanvas();
@@ -2488,7 +2537,7 @@ function restoreBaseEdge(key, g) {
 function applyEdgeFocus() {
   if (!selGroup || !allGeom || !state.lastSpec || !state.layout) return;
   const spec = state.lastSpec;
-  const focusId = state.hoverId || state.sel || state.impact;
+  const focusId = state.hoverId || playerStepTable() || state.sel || state.impact;
   const focusKey = (focusId || '') + '|' + (state.impact || '') + '|' + state.renderSeq;
   if (focusKey === lastFocusKey) return;
   lastFocusKey = focusKey;
@@ -2729,9 +2778,16 @@ async function renderCanvasInner() {
     if (state.view.kind === 'all') drawAllViewEdges(spec, laidEdges, positions);
     else drawEdges(spec, laidEdges, positions);
     applyHighlight();
-    renderCallouts();
+    if (!state.player) renderCallouts();
     if (state.autoFit) fitView(false);
     else applyTransform(false);
+    if (state.player) {
+      // a re-layout moves the cards: frame the step, place the callouts
+      // in the free space that leaves, and frame once more with them
+      frameStep();
+      renderCallouts();
+      frameStep();
+    }
     markReady();
   } catch (err) {
     // never leave a blank canvas: say what happened instead
@@ -2781,20 +2837,41 @@ function impactSet(id) {
   return keep;
 }
 
+/* The table of the player's current step, while a tour, a journey or the
+   steps of an ask answer are playing. */
+function playerStepTable() {
+  const p = state.player;
+  if (!p) return null;
+  const step = p.steps[p.i];
+  return step && byId.has(step.table) ? step.table : null;
+}
+
 function applyHighlight() {
   const sel = state.sel;
   const impact = state.impact;
+  // while the player runs, its current step drives the highlight: the
+  // step's card gets the selected look, the tables of the earlier steps
+  // stay at full strength, and the other cards and lines dim the way a
+  // selection dims them. Closing the player restores the old highlight.
+  const stepTable = playerStepTable();
+  const focus = stepTable || sel;
   const askIds = new Set(state.ask.tables.map(t => t.id));
   let keep = new Set();
-  if (sel) {
+  if (stepTable && state.player) {
+    keep.add(stepTable);
+    for (let j = 0; j < state.player.i; j++) {
+      const t = state.player.steps[j] && state.player.steps[j].table;
+      if (t && byId.has(t)) keep.add(t);
+    }
+  } else if (sel) {
     keep.add(sel);
     for (const r of (relsOut.get(sel) || [])) keep.add(r.to);
     for (const r of (relsIn.get(sel) || [])) keep.add(r.from);
   }
   if (impact) keep = impactSet(impact);
   for (const [id, card] of cardEls) {
-    card.classList.toggle('selected', id === sel);
-    card.classList.toggle('dim', (!!sel || !!impact) && !keep.has(id));
+    card.classList.toggle('selected', id === focus);
+    card.classList.toggle('dim', (!!focus || !!impact) && !keep.has(id));
     card.classList.toggle('impact', !!impact && keep.has(id) && id !== impact);
     card.classList.toggle('ask-hit', askIds.has(id));
   }
@@ -2804,10 +2881,10 @@ function applyHighlight() {
   for (const [key, g] of edgeEls) {
     const e = edgeData.get(key);
     if (!e) continue;
-    const touches = sel && (e.from === sel || e.to === sel);
+    const touches = focus && (e.from === focus || e.to === focus);
     const impactTouch = impact && (e.from === impact || e.to === impact || keep.has(e.from) || keep.has(e.to));
     g.classList.toggle('show', !!touches || !!e.alwaysLabel || (!!impact && !!impactTouch));
-    g.classList.toggle('dim', (!!sel && !touches) || (!!impact && !impactTouch));
+    g.classList.toggle('dim', (!!focus && !touches) || (!!impact && !impactTouch));
   }
 }
 
@@ -2825,6 +2902,10 @@ function edgePoint(r, toward) {
   const s = Math.min(sx, sy);
   return { x: cx + dx * s, y: cy + dy * s };
 }
+
+/* A step's action in plain words. The contract allows read, write and
+   delete; anything else is shown as it was written. */
+const ACTION_WORDS = { read: 'Read here', write: 'Written here', 'delete': 'Deleted here' };
 
 /* Callouts sit in free space beside the table they talk about, never on
    top of it or another card of the story, with a short leader line. */
@@ -2855,6 +2936,11 @@ function renderCallouts() {
   const leaders = svgEl('svg', { class: 'leaders', width: L.w, height: L.h });
   calloutsEl.appendChild(leaders);
   const CW = 240;
+  // while the player runs, callouts stay inside the free space the
+  // framing leaves: behind the top bar or the bottom stack they would
+  // be invisible
+  const free = state.player ? freeRect() : null;
+  const tf = state.transform;
   const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
   for (const c of state.callouts) {
     const p = L.positions.get('n:' + c.table);
@@ -2864,7 +2950,7 @@ function renderCallouts() {
     // the note, so the text is not written twice
     if (c.kind !== 'player' && c.title) box.appendChild(el('div', 'callout-title', c.title));
     if (c.note) box.appendChild(el('div', 'callout-note', c.note));
-    if (c.action) box.appendChild(el('div', 'callout-action', c.action));
+    if (c.action) box.appendChild(el('div', 'callout-action', ACTION_WORDS[c.action] || c.action));
     box.style.left = '-9999px';
     box.style.top = '0px';
     calloutsEl.appendChild(box);
@@ -2896,6 +2982,11 @@ function renderCallouts() {
       const r = { x: cd.x, y: cd.y, w: CW, h: CH };
       let score = cd.dist * 0.01; // prefer spots near the table
       if (r.x < 0 || r.y < 0 || r.x + CW > L.w || r.y + CH > L.h) score += 1e6;
+      if (free) {
+        const sx = tf.x + r.x * tf.k;
+        const sy = tf.y + r.y * tf.k;
+        if (sx < free.x || sy < free.y || sx + CW * tf.k > free.x + free.w || sy + CH * tf.k > free.y + free.h) score += 1e6;
+      }
       for (const [tid, cr] of cardRects) {
         const ov = overlapArea(r, { x: cr.x - 6, y: cr.y - 6, w: cr.w + 12, h: cr.h + 12 });
         if (!ov) continue;
@@ -2908,9 +2999,22 @@ function renderCallouts() {
     // keep the callout on the drawn map
     bestBox.x = clamp(bestBox.x, 0, Math.max(0, L.w - CW));
     bestBox.y = clamp(bestBox.y, 0, Math.max(0, L.h - CH));
+    if (free && c.kind !== 'player') {
+      // while the player runs, a callout that cannot sit inside the free
+      // space stays hidden rather than poking out at the screen edge
+      const sx = tf.x + bestBox.x * tf.k;
+      const sy = tf.y + bestBox.y * tf.k;
+      if (sx < free.x || sy < free.y || sx + CW * tf.k > free.x + free.w || sy + CH * tf.k > free.y + free.h) {
+        box.remove();
+        continue;
+      }
+    }
     box.style.left = bestBox.x + 'px';
     box.style.top = bestBox.y + 'px';
     placed.push(bestBox);
+    // the framing of a player step looks its own callout up by kind and table
+    bestBox.kind = c.kind;
+    bestBox.table = c.table;
     state.calloutBoxes.push(bestBox);
     // short leader line from the callout to the table
     const from = edgePoint(bestBox, { x: p.x + p.w / 2, y: p.y + p.h / 2 });
@@ -3763,16 +3867,38 @@ $('#search-overlay').addEventListener('click', (e) => { if (e.target === $('#sea
 function startPlayer(kind, title, steps) {
   if (!steps || !steps.length) return;
   if (kind !== 'tour') hideTourOffer(false);
+  // on phones the answer panel covers the whole map: close it so the
+  // steps can be followed on the map
+  if (isTouchLayout() && !askPanelEl.hidden) closeAskPanel();
   state.player = { kind, title, steps, i: 0 };
+  // the player frames each step itself; a fit must not override that
+  state.autoFit = false;
   renderPlayer();
+  focusPlayer();
   gotoStep(0);
 }
 
+/* Focus moves into the player so the arrow keys walk the steps. Whether a
+   ring is drawn follows :focus-visible: none after a mouse click, a ring
+   for keyboard users. */
+function focusPlayer() {
+  const next = $('#player-next');
+  const prev = $('#player-prev');
+  const target = next && !next.disabled ? next : (prev && !prev.disabled ? prev : $('#player-close'));
+  if (target) target.focus({ preventScroll: true });
+}
+
 function closePlayer() {
+  const bar = $('#player');
+  const hadFocus = bar.contains(document.activeElement);
   state.player = null;
   state.callouts = state.callouts.filter(c => c.kind !== 'player');
   renderPlayer();
   renderCallouts();
+  // the step highlight goes away with the player
+  applyHighlight();
+  // focus was inside the player, which is now hidden: back to the map
+  if (hadFocus) canvas.focus({ preventScroll: true });
 }
 
 async function gotoStep(i) {
@@ -3798,37 +3924,16 @@ async function gotoStep(i) {
   if (!isTouchLayout()) {
     state.callouts.push({ kind: 'player', table: step.table, note: step.note, action: step.action });
   }
-  renderCallouts();
-  centerOnTable(step.table);
-  keepCalloutVisible();
+  // the player's own height is part of the free space, so the bar is
+  // rendered before the step is framed
   renderPlayer();
+  applyHighlight();
+  // frame the step, place the callouts in the free space that leaves,
+  // and frame once more with them
+  frameStep();
+  renderCallouts();
+  frameStep();
   announce('Step ' + (p.i + 1) + ' of ' + p.steps.length + ': ' + (step.title || ''));
-}
-
-/* Pan the smallest amount that brings the callouts into the free space. */
-function keepCalloutVisible() {
-  const L = state.layout;
-  if (!L || !state.calloutBoxes.length) return;
-  const f = freeRect();
-  const t = state.transform;
-  const m = 16;
-  let dx = 0;
-  let dy = 0;
-  for (const b of state.calloutBoxes) {
-    const x0 = t.x + b.x * t.k;
-    const y0 = t.y + b.y * t.k;
-    const x1 = x0 + b.w * t.k;
-    const y1 = y0 + b.h * t.k;
-    if (x0 < f.x + m) dx = Math.min(dx, f.x + m - x0);
-    else if (x1 > f.x + f.w - m) dx = Math.max(dx, f.x + f.w - m - x1);
-    if (y0 < f.y + m) dy = Math.min(dy, f.y + m - y0);
-    else if (y1 > f.y + f.h - m) dy = Math.max(dy, f.y + f.h - m - y1);
-  }
-  if (dx || dy) {
-    t.x += dx;
-    t.y += dy;
-    applyTransform(true);
-  }
 }
 
 function renderPlayer() {
@@ -3848,6 +3953,10 @@ function renderPlayer() {
   $('#player-status').textContent = 'Step ' + (p.i + 1) + ' of ' + p.steps.length;
   $('#player-prev').disabled = p.i === 0;
   $('#player-next').disabled = p.i >= p.steps.length - 1;
+  // a button that just became disabled drops focus to the body; focus
+  // stays inside the player, on a button that can still be used
+  const ae = document.activeElement;
+  if (ae && ae !== document.body && bar.contains(ae) && ae.disabled) focusPlayer();
 }
 
 $('#player-prev').addEventListener('click', () => { if (state.player) gotoStep(state.player.i - 1); });
