@@ -309,18 +309,27 @@ export function finalize(schema) {
     }
   }
 
-  // column flags (additive: never clears a flag a reader set itself)
+  // Resolve each constraint to one column, preferring the exact SQL name.
+  // Quoted columns that differ only by case must not share flags.
   for (const t of schema.tables) {
+    for (const name of t.primaryKey) {
+      const col = findColumn(t, name);
+      if (col) {
+        col.primaryKey = true;
+        col.nullable = false;
+      }
+    }
+    for (const unique of t.uniques) {
+      if (unique.columns.length !== 1) continue;
+      const col = findColumn(t, unique.columns[0]);
+      if (col) col.unique = true;
+    }
+    for (const index of t.indexes) {
+      if (!index.unique || index.where || index.columns.length !== 1) continue;
+      const col = findColumn(t, index.columns[0]);
+      if (col) col.unique = true;
+    }
     for (const c of t.columns) {
-      if (t.primaryKey.some((pk) => sameName(pk, c.name))) {
-        c.primaryKey = true;
-        c.nullable = false;
-      }
-      if (!c.unique) {
-        c.unique =
-          t.uniques.some((u) => u.columns.length === 1 && sameName(u.columns[0], c.name)) ||
-          t.indexes.some((i) => i.unique && !i.where && i.columns.length === 1 && sameName(i.columns[0], c.name));
-      }
       if (c.enum === null || c.enum === undefined) {
         const e = matchEnum(schema, c.type);
         if (e) c.enum = e.id;

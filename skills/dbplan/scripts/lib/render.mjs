@@ -31,9 +31,12 @@ const PLACEHOLDER_RE = /__CSP__|\/\*__CSS__\*\/|\/\*__ELK__\*\/|\/\*__APP__\*\/|
 // asset file is missing.
 export function renderPage({ plan, assetsDir }) {
   const template = readText(join(assetsDir, 'viewer.html'));
-  let css = readText(join(assetsDir, 'viewer.css'));
+  let css = readText(join(assetsDir, 'viewer.css')) + '\n' + readText(join(assetsDir, 'viewer-tables.css'));
   const elk = readText(join(assetsDir, 'vendor', 'elk.bundled.js'));
-  const app = readText(join(assetsDir, 'viewer.js'));
+  const viewer = readText(join(assetsDir, 'viewer.js'));
+  const tablesSlot = '/*__TABLES__*/';
+  if (!viewer.includes(tablesSlot)) throw new Error(`viewer.js is missing ${tablesSlot}`);
+  const app = viewer.replace(tablesSlot, () => readText(join(assetsDir, 'viewer-tables.js')));
 
   // fonts as data URIs inside the CSS
   css = css.replace(/__FONT_[A-Z0-9_]+__/g, (m) => {

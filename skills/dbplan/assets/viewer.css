@@ -1546,3 +1546,136 @@ button:focus:not(:focus-visible) { outline: none; }
   .preview-change .usage-row .btn { margin-left: 0; }
   .preview-usage-how { white-space: normal; }
 }
+
+/* ---------------------------------------------------------------- schema canvas */
+
+/* The existing `all` route is a compact technical schema. These overrides are
+   scoped to that view so Overview, Area and Recent keep their floorplan cards. */
+#layer[data-view="all"] .schema-card {
+  width: 280px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--card);
+  border-color: var(--hairline);
+  border-radius: 7px;
+}
+#layer[data-view="all"] .schema-card.external { background: var(--card); }
+#layer[data-view="all"] .schema-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--hover);
+  border-bottom: 1px solid var(--hairline);
+}
+#layer[data-view="all"] .schema-card-head .card-label {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#layer[data-view="all"] .schema-card.external .card-label { color: var(--muted); }
+.schema-card-kind {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+#layer[data-view="all"] .schema-card .schema-card-cols {
+  margin: 0;
+  padding: 3px 0;
+  border-top: 0;
+}
+#layer[data-view="all"] .schema-card .schema-card-col {
+  min-width: 0;
+  min-height: 23px;
+  gap: 5px;
+  padding: 2px 10px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+#layer[data-view="all"] .schema-card .schema-card-col:hover { background: var(--hover); }
+#layer[data-view="all"] .schema-card .col-mark {
+  flex: 0 0 42px;
+  width: 42px;
+  gap: 2px;
+}
+#layer[data-view="all"] .schema-card .card-col .col-text.mono {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+}
+#layer[data-view="all"] .schema-card .card-col .col-type {
+  max-width: 44%;
+  margin-left: 4px;
+  overflow: hidden;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#layer[data-view="all"] .schema-card .col-flag.schema-key {
+  width: auto;
+  min-width: 17px;
+  height: 14px;
+  padding: 0 3px;
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  background: var(--hover);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 500;
+  line-height: 12px;
+  text-align: center;
+}
+#layer[data-view="all"] .schema-card .col-flag.schema-key.pk {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+#layer[data-view="all"] .schema-card .col-flag.schema-key.fk {
+  border-color: var(--green);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--green-text);
+}
+#layer[data-view="all"] .schema-card .schema-card-foot {
+  margin: 0;
+  padding: 5px 10px;
+  border-top: 1px solid var(--hairline);
+  font-size: 10px;
+}
+#layer[data-view="all"] .edge.base.declared:not(.dim) .edge-line { opacity: 0.45; }
+#layer[data-view="all"] .edge.base.inferred:not(.dim) .edge-line { opacity: 0.38; }
+
+/* Low zoom keeps the existing compact/fit behavior: technical title only,
+   with column routes falling back to card anchors while rows are hidden. */
+#layer.compact[data-view="all"] .schema-card {
+  width: auto;
+  max-width: 360px;
+  padding: 0;
+}
+#layer.compact[data-view="all"] .schema-card .schema-card-head {
+  padding: 7px 10px;
+  border-bottom: 0;
+}
+#layer.compact[data-view="all"] .schema-card .card-label {
+  display: block;
+  max-width: 300px;
+  font-family: var(--mono);
+  font-size: 16px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

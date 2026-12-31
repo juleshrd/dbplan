@@ -9,7 +9,7 @@ The map draws each table as a card, and cards are joined by lines that show whic
 | open a table's details | click the card, or select it and hit **Enter** |
 | go inside an area | click the area's room, or a table name inside it |
 | go back up | the breadcrumbs at the top, or **All areas** |
-| switch between the overview and every table | the **Areas** / **All tables** switch in the top bar |
+| switch between the business map, diagram and catalog | **Areas**, **Schema** or **Tables** in the top bar |
 | pan | drag the background, or the **arrow keys** when the canvas has focus |
 | zoom | scroll with **Control** held, or **+** / **−**, or the zoom buttons bottom-left |
 | fit everything on screen | **0** or **Fit** (bottom left) |
@@ -28,7 +28,8 @@ Below a zoom of about 0.5 the cards collapse to names only, keeping the overview
 - **Area view**: the tables of one area, with the tables from other areas that point at them on the left and the ones they point at on the right.
 
   <img src="images/area.png" alt="Inside one area: its tables in the middle, tables from other areas that point at them on the left and on the right" width="720">
-- **All tables**: every table on one board, whatever its area. The lines between tables stay faint and quiet until you select a table or rest the pointer on a card: then only that table's own lines are drawn in full ink, routed around the cards, and every other line fades back.
+- **Schema**: every table and view on one board, whatever its area. Cards use SQL names, keys and column types. A declared foreign key connects its source and target columns when those rows are visible. Select or hover over a table to highlight its links. Zoom in to see the columns when the board is too dense.
+- **Tables**: a searchable catalog of tables and views. Filter by SQL schema or search for a table or column name. Open an entry to inspect its structure, then choose **Show in Schema** to see its connections. The catalog does not read or display database rows.
 - **Recent work**: appears when there is recent work to show. The changed tables on one board, with what was asked and a note on each.
 
 The browser address tracks your position, so any view can be bookmarked or linked.
@@ -100,7 +101,7 @@ Warnings identify their SQL line. An empty result says that no changes were reco
 Shows up after your AI changed something: the changed tables together on one board, each with the request, a summary of the work, and a per-table note. Elsewhere, changed tables get a green outline and a **Changed** or **New** label.
 
 ### Simple / Developer
-Switches between plain-English labels (Simple) and real names and types (Developer). The browser remembers the choice.
+Switches between plain-English labels (Simple) and real names and types (Developer). The browser remembers the choice. Schema cards and the Tables catalog always show SQL names.
 
 ### Export
 Produces a single HTML file you can hand to anyone (teammate, client, anyone with a browser); nothing to install on their side. You pick what the copy contains:

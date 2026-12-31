@@ -1,0 +1,330 @@
+/* Tables inventory: quiet paper surfaces, ink metadata, and a selected-room
+   outline that echoes the floorplan without competing with the map. */
+
+#tables-catalog {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(16px, 3vw, 32px);
+  color: var(--ink);
+  background-color: var(--paper);
+  background-image: radial-gradient(circle at 1px 1px, var(--grid-dot) 1.1px, transparent 1.7px);
+  background-size: 24px 24px;
+}
+
+#tables-catalog [hidden] { display: none !important; }
+
+#tables-catalog .tables-catalog-shell {
+  width: 100%;
+  max-width: 1120px;
+  min-width: 0;
+  margin: 0 auto;
+}
+
+#tables-catalog .tables-catalog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+#tables-catalog .tables-catalog-heading-group { min-width: 0; }
+
+#tables-catalog .tables-catalog-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+#tables-catalog .tables-catalog-intro {
+  max-width: 620px;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#tables-catalog .tables-catalog-count {
+  flex: none;
+  max-width: 100%;
+  margin: 3px 0 0;
+  padding: 4px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--card);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#tables-catalog .tables-catalog-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 190px) minmax(140px, 190px);
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+#tables-catalog .tables-catalog-field { min-width: 0; }
+
+#tables-catalog .tables-catalog-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#tables-catalog .tables-catalog-search,
+#tables-catalog .tables-catalog-select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  outline: none;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+}
+
+#tables-catalog .tables-catalog-search::placeholder { color: var(--muted); opacity: 1; }
+
+#tables-catalog .tables-catalog-search:focus-visible,
+#tables-catalog .tables-catalog-select:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+#tables-catalog .tables-catalog-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 10px;
+  min-width: 0;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#tables-catalog .tables-catalog-item {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--card);
+  overflow-wrap: anywhere;
+}
+
+#tables-catalog .tables-catalog-item:hover { border-color: var(--line); }
+
+#tables-catalog .tables-catalog-item.selected {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+#tables-catalog .tables-catalog-item-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+#tables-catalog .tables-catalog-detail {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 3px;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#tables-catalog .tables-catalog-detail-text { flex: 1 1 auto; min-width: 0; }
+
+#tables-catalog .tables-catalog-name {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+#tables-catalog .tables-catalog-real-name {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+#tables-catalog .tables-catalog-detail-arrow {
+  flex: none;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+#tables-catalog .tables-catalog-detail:hover .tables-catalog-name {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+#tables-catalog .tables-catalog-item.selected .tables-catalog-detail-arrow { color: var(--accent); }
+
+#tables-catalog .tables-catalog-detail:focus-visible,
+#tables-catalog .tables-catalog-schema-action:focus-visible,
+#tables-catalog .tables-catalog-clear:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+#tables-catalog .tables-catalog-schema-action {
+  flex: none;
+  min-height: 32px;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+
+#tables-catalog .tables-catalog-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 9px;
+}
+
+#tables-catalog .tables-catalog-badge {
+  display: inline-flex;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--hover);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#tables-catalog .tables-catalog-schema-name { font-family: var(--mono); }
+
+#tables-catalog .tables-catalog-summary {
+  margin: 9px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#tables-catalog .tables-catalog-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  min-width: 0;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+#tables-catalog .tables-catalog-columns {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+#tables-catalog .tables-catalog-empty {
+  margin-top: 16px;
+  padding: 28px 16px;
+  border: 1px dashed var(--hairline);
+  border-radius: 8px;
+  background: var(--card);
+  text-align: center;
+}
+
+#tables-catalog .tables-catalog-empty-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#tables-catalog .tables-catalog-clear { margin-top: 12px; }
+
+@media (max-width: 760px) {
+  #tables-catalog .tables-catalog-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #tables-catalog .tables-catalog-search-field { grid-column: 1 / -1; }
+}
+
+@media (max-width: 520px) {
+  #tables-catalog { padding: 12px; }
+  #tables-catalog .tables-catalog-header { flex-direction: column; gap: 8px; }
+  #tables-catalog .tables-catalog-count { margin-top: 0; white-space: normal; }
+  #tables-catalog .tables-catalog-controls {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+  #tables-catalog .tables-catalog-search-field { grid-column: auto; }
+  #tables-catalog .tables-catalog-item { padding: 12px; }
+  #tables-catalog .tables-catalog-item-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  #tables-catalog .tables-catalog-detail { width: 100%; }
+  #tables-catalog .tables-catalog-schema-action {
+    width: 100%;
+    min-height: 36px;
+    white-space: normal;
+  }
+}
+
+@media (pointer: coarse) {
+  #tables-catalog .tables-catalog-search,
+  #tables-catalog .tables-catalog-select { min-height: 44px; }
+  #tables-catalog .tables-catalog-detail { min-height: 44px; }
+  #tables-catalog .tables-catalog-schema-action,
+  #tables-catalog .tables-catalog-clear { min-height: 40px; }
+}
+
+/* The fixed view switch occupies the catalog's first 54px at this
+   breakpoint. Keep the heading below it rather than underneath the control. */
+@media (pointer: coarse), (max-width: 720px) {
+  #tables-catalog { padding-top: calc(clamp(16px, 3vw, 32px) + 54px); }
+}
+
+@media (max-width: 520px) {
+  #tables-catalog { padding-top: 66px; }
+}

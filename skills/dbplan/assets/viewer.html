@@ -10,7 +10,7 @@
   dbplan map page template. build.mjs fills it as docs/contract.md "The page"
   describes: the CSP meta content (own scripts by SHA-256 hash, connect-src
   'self'), viewer.css inside the style element, vendor/elk.bundled.js and
-  viewer.js inside the two script elements at the bottom, plan.json inside the
+  the viewer scripts inside the two script elements at the bottom, plan.json inside the
   application/json script element (with "<" written as \u003c), and the three
   font placeholders in viewer.css (FONT INSTRUMENT SANS, FONT IBM PLEX MONO 400,
   FONT IBM PLEX MONO 500, each a data URI of the matching file in vendor/fonts).
@@ -35,7 +35,11 @@
       <span id="project-name" class="project-name"></span>
     </div>
     <nav id="breadcrumb" data-testid="breadcrumb" aria-label="Breadcrumb"></nav>
-    <div id="view-switch" class="view-switch" role="group" aria-label="Map view"></div>
+    <div id="view-switch" class="view-switch" role="group" aria-label="Database view">
+      <button type="button" data-view="areas" aria-controls="canvas" aria-pressed="false">Areas</button>
+      <button type="button" data-view="all" aria-controls="canvas" aria-pressed="false">Schema</button>
+      <button type="button" data-view="tables" aria-controls="tables-catalog" aria-pressed="false">Tables</button>
+    </div>
     <div id="topbar-actions" class="topbar-actions">
       <button type="button" id="btn-search" class="tbtn" data-testid="search-button" aria-label="Search (slash or Control K)">
         <svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" class="icon-stroke"/><path d="M10.5 10.5 L14 14" class="icon-stroke"/></svg>
@@ -117,6 +121,7 @@
       </div>
     </div>
 
+    <section id="tables-catalog" aria-labelledby="tables-heading" hidden></section>
     <aside id="panel" data-testid="panel" tabindex="-1" aria-label="Details" hidden></aside>
     <aside id="ask-panel" data-testid="ask-answer" tabindex="-1" aria-label="Answer" aria-live="polite" hidden></aside>
   </main>

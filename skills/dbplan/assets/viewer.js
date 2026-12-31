@@ -3,6 +3,8 @@
 (() => {
 'use strict';
 
+/*__TABLES__*/
+
 /* ---------------------------------------------------------------- helpers */
 
 /* The page as served, before the app mutates anything. The export is built
@@ -259,7 +261,7 @@ function parseHash() {
   const p = new URLSearchParams(raw);
   const kind = p.get('view');
   let view = defaultView();
-  if (kind === 'all') view = { kind: 'all', area: null };
+  if (kind === 'all' || kind === 'tables') view = { kind, area: null };
   else if (kind === 'recent') view = { kind: 'recent', area: null };
   else if (kind === 'overview' && areas.length > 1) view = { kind: 'overview', area: null };
   else if (kind === 'area' && areaById.has(p.get('area'))) view = { kind: 'area', area: p.get('area') };
@@ -303,7 +305,8 @@ function applyHash() {
     return true;
   }
   if (selChanged || hadTablePanel !== hasTablePanel) {
-    applyHighlight();
+    if (state.view.kind === 'tables') renderTablesCatalog();
+    else applyHighlight();
     renderPanel();
     renderBreadcrumb();
     renderCallouts();
@@ -866,6 +869,139 @@ function tableCard(t, opts) {
   return card;
 }
 
+/* The All tables view is a technical schema, not a plain-language card
+   view. Keep rows in schema order and retain them for column-accurate edges. */
+const schemaColumnRows = new WeakMap();
+function schemaColumnKey(name) {
+  return String(name == null ? '' : name);
+}
+
+function schemaTableCard(t) {
+  const kind = t.kind === 'view' || t.kind === 'materialized_view' ? ' view' : '';
+  const card = el('div', 'card schema-card' + kind + (t.external ? ' external' : ''));
+  card.setAttribute('data-testid', 'table-card');
+  card.setAttribute('data-table', t.id);
+  card.tabIndex = 0;
+  card.setAttribute('role', 'button');
+  const technicalName = realName(t);
+  const bits = [technicalName];
+  if (label(t) !== technicalName) bits.push(label(t));
+  if (t.kind === 'view') bits.push('view');
+  if (t.kind === 'materialized_view') bits.push('materialized view');
+  if (t.external) bits.push('external');
+  if (rlsUnknown(t).length) bits.push('row level security uncertain');
+  const af = activeFindings(t);
+  if (af.length) bits.push(af.length + (af.length === 1 ? ' issue' : ' issues'));
+  if (t.recent) bits.push(t.recent.change === 'new' ? 'new' : 'changed');
+  card.setAttribute('aria-label', bits.join(', ') + '. Open details.');
+  card.title = label(t) + ' · ' + technicalName;
+
+  const head = el('div', 'schema-card-head');
+  head.appendChild(el('span', 'card-label mono', technicalName));
+  if (t.kind === 'view' || t.kind === 'materialized_view' || t.external) {
+    head.appendChild(el('span', 'schema-card-kind', t.external ? 'external' : t.kind === 'view' ? 'view' : 'mat view'));
+  }
+  card.appendChild(head);
+
+  const columns = Array.isArray(t.columns) ? t.columns : [];
+  const hasDeclaredFks = Array.isArray(t.foreignKeys);
+  const pk = new Set((t.primaryKey || []).map(schemaColumnKey));
+  const fks = new Map();
+  const addFk = (name, ref) => {
+    if (!ref || !ref.table) return;
+    const key = schemaColumnKey(name);
+    if (!fks.has(key)) fks.set(key, []);
+    const list = fks.get(key);
+    if (!list.some(x => x.table === ref.table && x.column === ref.column)) list.push(ref);
+  };
+  for (const fk of (t.foreignKeys || [])) {
+    const from = fk.columns || [];
+    const to = fk.refColumns || [];
+    for (let i = 0; i < from.length; i++) addFk(from[i], { table: fk.refTable, column: to[i] == null ? null : to[i] });
+  }
+  const uniques = new Set();
+  for (const u of (t.uniques || [])) {
+    const cols = u.columns || [];
+    if (cols.length === 1) uniques.add(schemaColumnKey(cols[0]));
+  }
+  for (const c of columns) {
+    const key = schemaColumnKey(c.name);
+    if (c.primaryKey) pk.add(key);
+    if (c.unique) uniques.add(key);
+    // plan.column.foreignKey is a convenience projection; the declared
+    // constraint list is authoritative when quoted names differ only by case.
+    if (!hasDeclaredFks && c.foreignKey) addFk(c.name, c.foreignKey);
+  }
+
+  if (columns.length) {
+    const list = el('div', 'card-cols schema-card-cols');
+    const rows = new Map();
+    for (const c of columns) {
+      const key = schemaColumnKey(c.name);
+      const refs = fks.get(key) || [];
+      const isPk = pk.has(key);
+      const isFk = refs.length > 0;
+      const isUq = uniques.has(key);
+      const keys = [];
+      if (isPk) keys.push('pk');
+      if (isFk) keys.push('fk');
+      if (isUq) keys.push('uq');
+      const row = el('div', 'card-col schema-card-col');
+      row.setAttribute('data-testid', 'schema-column');
+      row.setAttribute('data-schema-column', String(c.name));
+      row.setAttribute('data-keys', keys.join(' '));
+      const mark = el('span', 'col-mark');
+      const marker = (cls, text, title) => {
+        const flag = el('span', 'col-flag schema-key ' + cls, text);
+        flag.title = title;
+        mark.appendChild(flag);
+      };
+      if (isPk) marker('pk', 'PK', 'Primary key');
+      if (isFk) marker('fk', 'FK', 'Foreign key' + (refs.length > 1 ? 's' : ''));
+      if (isUq) marker('uq', 'UQ', 'Unique');
+      row.appendChild(mark);
+      row.appendChild(el('span', 'col-text mono', String(c.name)));
+      row.appendChild(el('span', 'col-type', String(c.type || '')));
+      const words = [String(c.name) + ' · ' + String(c.type || '')];
+      if (isPk) words.push('primary key');
+      for (const ref of refs) {
+        const target = byId.get(ref.table);
+        words.push('references ' + (target ? realName(target) : ref.table) + (ref.column ? '.' + ref.column : ''));
+      }
+      if (!c.nullable) words.push('required');
+      if (isUq) words.push('unique');
+      if (c.generated) words.push('generated');
+      row.title = words.join(' · ');
+      rows.set(key, row);
+      list.appendChild(row);
+    }
+    schemaColumnRows.set(card, rows);
+    card.appendChild(list);
+  }
+
+  const foot = el('div', 'card-foot schema-card-foot');
+  if (af.length) {
+    const high = af.some(f => f.severity === 'high');
+    const med = af.some(f => f.severity === 'medium');
+    foot.appendChild(el('span', 'foot-item ' + (high ? 'issues-high' : med ? 'issues-medium' : ''),
+      af.length + (af.length === 1 ? ' issue' : ' issues')));
+  }
+  if (t.recent) foot.appendChild(tag(t.recent.change === 'new' ? 'New' : 'Changed', 'green'));
+  if (foot.childNodes.length) card.appendChild(foot);
+
+  card.addEventListener('click', () => { rememberFocus(card); selectTable(t.id); });
+  card.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); rememberFocus(card); selectTable(t.id); }
+  });
+  card.addEventListener('pointerenter', (e) => {
+    if (e.pointerType !== 'touch') scheduleHover(t.id);
+  });
+  card.addEventListener('pointerleave', (e) => {
+    if (e.pointerType !== 'touch') clearHover();
+  });
+  return card;
+}
+
 /* Overview room: an area as a real room on the floor plan. Name and
    one-line summary at the top, its tables by plain name, counts in the
    foot. A table name opens the area with that table selected. */
@@ -1040,31 +1176,29 @@ function buildViewSpec() {
     return spec;
   }
 
-  // all tables
-  const external = { key: 'room:external', id: 'external', name: 'External', summary: 'Kept outside this project, for example by Supabase.', children: [], muted: true };
-  for (const a of areas) {
-    const room = { key: 'room:' + a.id, id: a.id, name: a.name, summary: a.summary, children: [], muted: false };
-    for (const tid of (a.tables || [])) {
-      const t = byId.get(tid);
-      if (!t) continue;
-      const card = tableCard(t);
-      const c = addCard('n:' + t.id, card, { table: t.id });
-      if (t.external) external.children.push(c);
-      else room.children.push(c);
-    }
-    if (room.children.length) spec.rooms.push(room);
-  }
-  if (external.children.length) spec.rooms.push(external);
-  const orphan = { key: 'room:other', id: 'other', name: 'Everything else', summary: '', children: [], muted: false };
+  // All tables is the schema canvas. Area rooms remain in Overview and Area.
   for (const t of tables) {
-    if (areaOfTable.has(t.id) || t.external) continue;
-    const card = tableCard(t);
-    orphan.children.push(addCard('n:' + t.id, card, { table: t.id }));
+    const card = schemaTableCard(t);
+    spec.loose.push(addCard('n:' + t.id, card, { table: t.id, schema: true, w: 280, h: 120 }));
   }
-  if (orphan.children.length) spec.rooms.push(orphan);
   for (const r of relations) {
     if (!byId.has(r.from) || !byId.has(r.to)) continue;
-    addEdge('e:' + r.id, 'n:' + r.from, 'n:' + r.to, r, edgeOpts(r));
+    const declared = r.kind !== 'reads' && !r.inferred;
+    const fromCols = declared && Array.isArray(r.fromColumns) ? r.fromColumns : [];
+    const toCols = declared && Array.isArray(r.toColumns) ? r.toColumns : [];
+    // Composite routes are allocated only here, never in Area or Recent.
+    const parts = declared ? Math.max(1, fromCols.length, toCols.length) : 1;
+    for (let i = 0; i < parts; i++) {
+      const opts = Object.assign(edgeOpts(r), {
+        relationId: r.id,
+        fromColumn: declared && i < fromCols.length ? fromCols[i] : null,
+        toColumn: declared && i < toCols.length ? toCols[i] : null,
+        compositeIndex: i,
+        compositeCount: parts,
+        label: i === 0 ? (r.label || '') : '',
+      });
+      addEdge(i === 0 ? 'e:' + r.id : 'e:' + r.id + ':' + (i + 1), 'n:' + r.from, 'n:' + r.to, r, opts);
+    }
   }
   return spec;
 }
@@ -1509,7 +1643,9 @@ function gapMids(rects, axis) {
 /* Orthogonal one-bend route between two rects, edge to edge, no clearance
    checks. Used when the search budget is spent or no clear route exists.
    It never starts inside a card: anchors sit on the facing borders. */
-function cheapRoute(a, b) {
+function cheapRoute(a, b, fixedEnds) {
+  const self = state.view.kind === 'all' && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+  if (self || (fixedEnds && (fixedEnds.from || fixedEnds.to))) return simpleRoute(a, b, 0.5, 0.5, fixedEnds || null);
   const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
   const bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
   const dx = bc.x - ac.x;
@@ -1533,7 +1669,7 @@ function cheapRoute(a, b) {
    polylines, so parallel links spread out instead of overlapping.
    routeDeadline bounds the search; past it the best route so far wins. */
 let routeDeadline = 0;
-function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX, ringY, bias) {
+function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX, ringY, bias, fixedEnds) {
   const m = 8;
   const inflate = (r, d) => ({ x: r.x - d, y: r.y - d, w: r.w + 2 * d, h: r.h + 2 * d });
   const roomChecks = obstacles.map(o => inflate(o, m)).concat([inflate(a, 5), inflate(b, 5)]);
@@ -1572,7 +1708,13 @@ function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX,
     }
     return best;
   };
-  const anchors = (r) => {
+  const anchors = (r, fixed) => {
+    if (fixed) {
+      const dist = freeDist(fixed.p, fixed.n);
+      const cap = isFinite(dist) ? Math.max(12, Math.floor((dist - 16) / trackGap) * trackGap) : Infinity;
+      const stub = Math.min(Math.max(12, Math.ceil(18 / trackGap) * trackGap), cap);
+      return [{ p: fixed.p, n: fixed.n, t: fixed.n.x ? { x: 0, y: 1 } : { x: 1, y: 0 }, s: stub, cap, r, fixed: true }];
+    }
     const out = [];
     for (const f of [0.5, 0.28, 0.72, 0.14, 0.86, 0.38, 0.62]) {
       const defs = [
@@ -1679,8 +1821,8 @@ function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX,
   };
   const tryAll = (avoidPrev, scored) => {
     const pairs = [];
-    for (const aa of anchors(a)) {
-      for (const bb of anchors(b)) {
+    for (const aa of anchors(a, fixedEnds && fixedEnds.from)) {
+      for (const bb of anchors(b, fixedEnds && fixedEnds.to)) {
         const pen = endPenalty(aa.p) + endPenalty(bb.p);
         pairs.push([aa, bb, Math.hypot(aa.p.x - bb.p.x, aa.p.y - bb.p.y) + pen]);
       }
@@ -1698,6 +1840,7 @@ function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX,
       // shift each anchor along its wall by the lane bias, so edges that
       // share an endpoint leave and arrive at different points
       const shifted = (an) => {
+        if (an.fixed) return an.p;
         const px = an.p.x + an.t.x * bias;
         const py = an.p.y + an.t.y * bias;
         const r = an.r;
@@ -1709,8 +1852,8 @@ function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX,
       for (const [aa, bb] of pairs.slice(base, base + 10)) {
         const pa = shifted(aa);
         const pb = shifted(bb);
-        const sa = Math.min(aa.s + bias, aa.cap);
-        const sb = Math.min(bb.s + bias, bb.cap);
+        const sa = aa.fixed ? aa.s : Math.min(aa.s + bias, aa.cap);
+        const sb = bb.fixed ? bb.s : Math.min(bb.s + bias, bb.cap);
         const e1 = { x: pa.x + aa.n.x * sa, y: pa.y + aa.n.y * sa };
         const e2 = { x: pb.x + bb.n.x * sb, y: pb.y + bb.n.y * sb };
         const lo = Math.min(e1.x, e2.x) - 60;
@@ -1792,7 +1935,7 @@ function routeRoomLink(a, b, obstacles, previous, corrX, corrY, trackGap, ringX,
     tryAll(false, true);
   }
   if (best) return best;
-  return cheapRoute(a, b);
+  return cheapRoute(a, b, fixedEnds);
 }
 
 /* Fills in edge sections for layouts that place nodes but do not route
@@ -1956,11 +2099,15 @@ function fallbackLayout(spec) {
   }
   for (const c of spec.loose) { place(c, 40, y); y += c.h + 24; }
   const edges = new Map();
-  for (const e of spec.edges) {
-    const a = positions.get(e.fromKey);
-    const b = positions.get(e.toKey);
-    if (!a || !b) continue;
-    edges.set(e.key, [{ startPoint: { x: a.x + a.w, y: a.y + a.h / 2 }, endPoint: { x: b.x, y: b.y + b.h / 2 }, bendPoints: [] }]);
+  if (state.view.kind === 'all') {
+    baseRoutes(spec, positions, edges);
+  } else {
+    for (const e of spec.edges) {
+      const a = positions.get(e.fromKey);
+      const b = positions.get(e.toKey);
+      if (!a || !b) continue;
+      edges.set(e.key, [{ startPoint: { x: a.x + a.w, y: a.y + a.h / 2 }, endPoint: { x: b.x, y: b.y + b.h / 2 }, bendPoints: [] }]);
+    }
   }
   return { width: Math.max(maxX + 40, 800), height: y + 40, positions, edges };
 }
@@ -2232,6 +2379,25 @@ function addEndMarks(g, rel, pts) {
   }
 }
 
+function decorateEdgeSemantics(node, e) {
+  node.setAttribute('data-edge', e.key);
+  if (state.view.kind !== 'all') return;
+  if (e.rel) node.setAttribute('data-relation-id', e.relationId || e.rel.id || '');
+  if (e.fromColumn != null) node.setAttribute('data-from-column', String(e.fromColumn));
+  if (e.toColumn != null) node.setAttribute('data-to-column', String(e.toColumn));
+  const anchors = e.schemaAnchors;
+  node.setAttribute('data-from-anchor', anchors && anchors.from ? 'column' : 'card');
+  node.setAttribute('data-to-anchor', anchors && anchors.to ? 'column' : 'card');
+}
+
+function decorateEdgeGroup(g, e) {
+  decorateEdgeSemantics(g, e);
+  if (state.view.kind !== 'all' || !e.rel) return;
+  if (e.rel.kind === 'reads') g.classList.add('reads');
+  else if (e.rel.inferred) g.classList.add('inferred');
+  else g.classList.add('declared');
+}
+
 function drawEdges(spec, laidEdges, positions) {
   clear(edgesSvg);
   // the All tables line groups belong to that view only
@@ -2284,7 +2450,7 @@ function drawEdges(spec, laidEdges, positions) {
     const others = [];
     for (const [k, poly] of allPoints) if (k !== e.key) others.push(poly);
     const g = svgEl('g', { class: 'edge ' + (e.cls || '') + (e.quiet ? ' quiet' : '') });
-    g.setAttribute('data-edge', e.key);
+    decorateEdgeGroup(g, e);
     const d = pointsToPath(pts);
     g.appendChild(svgEl('path', { class: 'edge-hit', d }));
     g.appendChild(svgEl('path', { class: 'edge-line', d }));
@@ -2365,13 +2531,68 @@ let allGeom = null;
 let lastFocusKey = '';
 let hoverTimer = null;
 
-/* A simple orthogonal route between two cards, leaving and entering
-   perpendicular to the facing borders, with one bend. The anchor
-   positions along the border (fa, fb in 0..1) spread the lines that
-   share a card. Cheap and bounded: this is what the All tables view
-   draws once for every relation, and what the router falls back to
-   when its budget is spent. */
-function simpleRoute(a, b, fa, fb) {
+/* Remove duplicates and collinear points between their neighbours, but keep
+   the backtracking points that make a self-reference loop visible. */
+function cleanRoutePoints(pts) {
+  const out = [];
+  for (const p of pts) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.abs(prev.x - p.x) > 0.01 || Math.abs(prev.y - p.y) > 0.01) out.push(p);
+  }
+  for (let i = 1; i < out.length - 1;) {
+    const a = out[i - 1];
+    const b = out[i];
+    const c = out[i + 1];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    const dot = (a.x - b.x) * (c.x - b.x) + (a.y - b.y) * (c.y - b.y);
+    if (Math.abs(cross) < 0.01 && dot <= 0) out.splice(i, 1);
+    else i++;
+  }
+  return out;
+}
+
+function connectSchemaAnchors(p0, n0, p1, n1) {
+  const stub = 12;
+  const s = { x: p0.x + n0.x * stub, y: p0.y + n0.y * stub };
+  const e = { x: p1.x + n1.x * stub, y: p1.y + n1.y * stub };
+  const candidates = [
+    cleanRoutePoints([p0, s, { x: e.x, y: s.y }, e, p1]),
+    cleanRoutePoints([p0, s, { x: s.x, y: e.y }, e, p1]),
+  ];
+  return polylineLength(candidates[0]) <= polylineLength(candidates[1]) ? candidates[0] : candidates[1];
+}
+
+function selfSchemaRoute(a, fa, fb, fixedEnds) {
+  const fixedFrom = fixedEnds && fixedEnds.from;
+  const fixedTo = fixedEnds && fixedEnds.to;
+  const p0 = fixedFrom ? fixedFrom.p : { x: a.x + a.w, y: a.y + a.h * fa };
+  const p1 = fixedTo ? fixedTo.p : { x: a.x + a.w, y: a.y + a.h * fb };
+  const n0 = fixedFrom ? fixedFrom.n : { x: 1, y: 0 };
+  const n1 = fixedTo ? fixedTo.n : { x: 1, y: 0 };
+  if (n0.y || n1.y) return connectSchemaAnchors(p0, n0, p1, n1);
+  const s0 = { x: p0.x + n0.x * 12, y: p0.y };
+  const s1 = { x: p1.x + n1.x * 12, y: p1.y };
+  const dir = n0.x < 0 || n1.x < 0 ? -1 : 1;
+  const laneX = dir > 0 ? Math.max(s0.x, s1.x) + 12 : Math.min(s0.x, s1.x) - 12;
+  return cleanRoutePoints([p0, s0, { x: laneX, y: s0.y }, { x: laneX, y: s1.y }, s1, p1]);
+}
+
+/* Optional fixed endpoints extend the existing cheap route. Without them,
+   the original card-fraction behavior is unchanged. */
+function simpleRoute(a, b, fa, fb, fixedEnds) {
+  const self = a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+  if (self) return selfSchemaRoute(a, fa, fb, fixedEnds);
+  if (!fixedEnds || (!fixedEnds.from && !fixedEnds.to)) return simpleCardRoute(a, b, fa, fb);
+  const base = simpleCardRoute(a, b, fa, fb);
+  const last = base.length - 1;
+  const p0 = fixedEnds.from ? fixedEnds.from.p : base[0];
+  const p1 = fixedEnds.to ? fixedEnds.to.p : base[last];
+  const n0 = fixedEnds.from ? fixedEnds.from.n : unit(base[0], base[1] || base[0]);
+  const n1 = fixedEnds.to ? fixedEnds.to.n : unit(base[last], base[last - 1] || base[last]);
+  return connectSchemaAnchors(p0, n0, p1, n1);
+}
+
+function simpleCardRoute(a, b, fa, fb) {
   const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
   const bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
   const dx = bc.x - ac.x;
@@ -2401,22 +2622,104 @@ function simpleRoute(a, b, fa, fb) {
   return [e0, e1, { x: ax, y: my }, { x: bx, y: my }, f1, f0];
 }
 
+/* Each end falls back independently. Routing uses the card boundary, while
+   endpoint retains the visible row centre for the final SVG path. */
+function schemaEdgeAnchors(e, spec, positions, cardByKey) {
+  if (state.view.kind !== 'all' || state.compact || !e.rel || e.rel.inferred || e.rel.kind === 'reads') return null;
+  if (e.fromColumn == null && e.toColumn == null) return null;
+  const cards = cardByKey || new Map(spec.cards.map(c => [c.key, c]));
+  const anchor = (key, tableId, column, otherKey, isFrom) => {
+    if (column == null) return null;
+    const t = byId.get(tableId);
+    const c = cards.get(key);
+    const p = positions.get(key);
+    if (!t || t.external || !c || !p) return null;
+    const rows = schemaColumnRows.get(c.el);
+    const row = rows && rows.get(schemaColumnKey(column));
+    if (!row || !row.offsetHeight || !row.offsetWidth) return null;
+    const other = positions.get(otherKey);
+    let dir = isFrom ? 1 : -1;
+    if (key === otherKey) dir = 1;
+    else if (other) {
+      const dx = other.x + other.w / 2 - (p.x + p.w / 2);
+      const dy = other.y + other.h / 2 - (p.y + p.h / 2);
+      if (Math.abs(dx) >= Math.abs(dy)) dir = dx >= 0 ? 1 : -1;
+      else dir = 1;
+    }
+    const rowRect = row.getBoundingClientRect();
+    const cardRect = c.el.getBoundingClientRect();
+    let endpoint;
+    if (rowRect.width && rowRect.height && cardRect.width && cardRect.height) {
+      // Both rects share the layer transform, so these ratios cancel it and
+      // retain sub-pixel row centres instead of rounded offsetTop values.
+      const sx = p.w / cardRect.width;
+      const sy = p.h / cardRect.height;
+      endpoint = {
+        x: p.x + (rowRect.left - cardRect.left) * sx + rowRect.width * sx / 2,
+        y: p.y + (rowRect.top - cardRect.top) * sy + rowRect.height * sy / 2,
+      };
+    } else {
+      endpoint = {
+        x: p.x + c.el.clientLeft + row.offsetLeft + row.offsetWidth / 2,
+        y: p.y + c.el.clientTop + row.offsetTop + row.offsetHeight / 2,
+      };
+    }
+    endpoint.y = clamp(endpoint.y, p.y + 1, p.y + p.h - 1);
+    const rect = { x: p.x, y: p.y, w: p.w, h: p.h };
+    return {
+      p: { x: dir > 0 ? p.x + p.w : p.x, y: endpoint.y },
+      endpoint,
+      n: { x: dir, y: 0 },
+      r: rect,
+      fixed: true,
+    };
+  };
+  const from = anchor(e.fromKey, e.from, e.fromColumn, e.toKey, true);
+  const to = anchor(e.toKey, e.to, e.toColumn, e.fromKey, false);
+  return from || to ? { from, to } : null;
+}
+
+/* Put the SVG endpoints at the visible row centres. The boundary points stay
+   in the path, so the portion inside an opaque card is hidden, not rerouted. */
+function finishSchemaRoute(e, pts) {
+  const anchors = e.schemaAnchors;
+  if (!anchors || pts.length < 2) return pts;
+  const out = pts.slice();
+  const same = (a, b) => Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01;
+  if (anchors.from && anchors.from.endpoint && !same(out[0], anchors.from.endpoint)) out.unshift(anchors.from.endpoint);
+  if (anchors.to && anchors.to.endpoint && !same(out[out.length - 1], anchors.to.endpoint)) out.push(anchors.to.endpoint);
+  return out;
+}
+
+function schemaMarkerPoints(e, pts) {
+  const anchors = e.schemaAnchors;
+  if (!anchors || pts.length < 2) return pts;
+  const out = pts.slice();
+  if (anchors.from) out[0] = anchors.from.p;
+  if (anchors.to) out[out.length - 1] = anchors.to.p;
+  return out;
+}
+
 /* Fills in simple routes for every edge that has none yet. Linear in
    the number of edges; anchors spread per card so lines leaving the
    same card do not sit on top of each other. */
 function baseRoutes(spec, positions, laidEdges) {
   const FRACS = [0.5, 0.32, 0.68, 0.18, 0.82, 0.41, 0.59, 0.26, 0.74];
   const endCount = new Map();
+  const cardByKey = new Map(spec.cards.map(c => [c.key, c]));
   for (const e of spec.edges) {
-    if (laidEdges.has(e.key) || e.fromKey === e.toKey) continue;
+    if (laidEdges.has(e.key)) continue;
     const a = positions.get(e.fromKey);
     const b = positions.get(e.toKey);
     if (!a || !b) continue;
+    const self = e.fromKey === e.toKey;
     const na = endCount.get(e.fromKey) || 0;
-    const nb = endCount.get(e.toKey) || 0;
+    const nb = self ? na + 1 : (endCount.get(e.toKey) || 0);
     endCount.set(e.fromKey, na + 1);
-    endCount.set(e.toKey, nb + 1);
-    const pts = simpleRoute(a, b, FRACS[na % FRACS.length], FRACS[nb % FRACS.length]);
+    endCount.set(e.toKey, self ? na + 2 : nb + 1);
+    const fixedEnds = schemaEdgeAnchors(e, spec, positions, cardByKey);
+    e.schemaAnchors = fixedEnds;
+    const pts = finishSchemaRoute(e, simpleRoute(a, b, FRACS[na % FRACS.length], FRACS[nb % FRACS.length], fixedEnds));
     laidEdges.set(e.key, [{
       startPoint: pts[0],
       bendPoints: pts.slice(1, -1),
@@ -2433,8 +2736,10 @@ function paintEdge(g, e, pts, mode, placedLabels) {
   clear(g);
   const d = pointsToPath(pts);
   g.appendChild(svgEl('path', { class: 'edge-hit', d }));
-  g.appendChild(svgEl('path', { class: 'edge-line', d }));
-  if (mode === 'sel' || !state.compact) addEndMarks(g, e.rel, pts);
+  const line = svgEl('path', { class: 'edge-line', d });
+  decorateEdgeSemantics(line, e);
+  g.appendChild(line);
+  if (mode === 'sel' || !state.compact) addEndMarks(g, e.rel, schemaMarkerPoints(e, pts));
   if (mode === 'sel' && e.label && !state.compact && allGeom) {
     const lp = placeLabel(pts, e.label, allGeom.labelRects, placedLabels || [], null);
     const text = svgEl('text', { class: 'edge-label', x: lp.x, y: lp.y, 'text-anchor': lp.anchor });
@@ -2445,7 +2750,10 @@ function paintEdge(g, e, pts, mode, placedLabels) {
   if (e.rel) {
     const from = byId.get(e.from);
     const to = byId.get(e.to);
-    tip = (e.label ? e.label + ': ' : '') + (from ? label(from) : e.from) + ' → ' + (to ? label(to) : e.to);
+    const fromName = (from ? realName(from) : e.from) + (e.fromColumn ? '.' + e.fromColumn : '');
+    const toName = (to ? realName(to) : e.to) + (e.toColumn ? '.' + e.toColumn : '');
+    tip = (e.label ? e.label + ': ' : '') + fromName + ' → ' + toName;
+    if (e.compositeCount > 1) tip += ' · FK column ' + (e.compositeIndex + 1) + ' of ' + e.compositeCount;
   }
   if (tip) {
     const t = svgEl('title');
@@ -2523,7 +2831,7 @@ function drawAllViewEdges(spec, laidEdges, positions) {
     if (pts.length < 2) continue;
     basePts.set(e.key, pts);
     const g = svgEl('g', { class: 'edge base ' + (e.cls || '') });
-    g.setAttribute('data-edge', e.key);
+    decorateEdgeGroup(g, e);
     paintEdge(g, e, pts, 'base', null);
     baseGroup.appendChild(g);
     edgeEls.set(e.key, g);
@@ -2602,10 +2910,11 @@ function applyEdgeFocus() {
       }
       for (const t of allGeom.titleRects) obstacles.push(t);
       const bias = (idx % 4) * 12;
-      pts = routeRoomLink(a, b, obstacles, routedPrev, allGeom.corrX, allGeom.corrY, 6, allGeom.ringX, allGeom.ringY, bias);
+      pts = routeRoomLink(a, b, obstacles, routedPrev, allGeom.corrX, allGeom.corrY, 6, allGeom.ringX, allGeom.ringY, bias, e.schemaAnchors || null);
       routedPrev.push(pts);
       routed++;
     }
+    pts = finishSchemaRoute(e, pts);
     selGroup.appendChild(g);
     g.classList.remove('base', 'dim');
     g.classList.add('show', 'sel');
@@ -2825,6 +3134,18 @@ async function renderCanvasInner() {
 
 /* Wrapper: measures how long a layout takes, for the performance budget. */
 async function renderCanvas() {
+  const catalog = state.view.kind === 'tables';
+  canvas.hidden = catalog;
+  $('#tables-catalog').hidden = !catalog;
+  if (catalog) {
+    // Cancel an in-flight layout and do not measure a hidden canvas.
+    state.renderSeq++;
+    state.layout = null;
+    if (state.player) closePlayer();
+    renderTablesCatalog();
+    markReady();
+    return;
+  }
   const t0 = performance.now();
   await renderCanvasInner();
   try { performance.measure('dbplan-layout', { start: t0, end: performance.now() }); } catch (e) { /* older engines */ }
@@ -3054,7 +3375,8 @@ function rememberFocus(el) {
 function selectTable(id) {
   const t = byId.get(id);
   if (!t) return;
-  const needView = !viewIncludes(id);
+  const catalog = state.view.kind === 'tables';
+  const needView = !catalog && !viewIncludes(id);
   if (!state.panel) rememberFocus(document.activeElement);
   state.sel = id;
   state.impact = null;
@@ -3071,10 +3393,13 @@ function selectTable(id) {
   }
   const h = hashFor();
   if (location.hash !== h) { suppressHash = true; location.hash = h; }
-  applyHighlight();
+  if (catalog) renderTablesCatalog();
+  else {
+    applyHighlight();
+    renderCallouts();
+  }
   renderPanel();
   renderBreadcrumb();
-  renderCallouts();
   panelEl.hidden = false;
   focusPanel(panelEl);
   afterPanelToggle();
@@ -3091,12 +3416,19 @@ function openOverview() {
   state.panel = null;
   if (areas.length > 1) navigate((s) => { s.view = { kind: 'overview', area: null }; s.sel = null; });
   else if (areas.length === 1) navigate((s) => { s.view = { kind: 'area', area: areas[0].id }; s.sel = null; });
-  else openAll();
+  else openSchema();
 }
 
-function openAll() {
-  state.panel = null;
-  navigate((s) => { s.view = { kind: 'all', area: null }; s.sel = null; });
+function openSchema(id = state.sel) {
+  const selected = byId.has(id) ? id : null;
+  state.panel = selected ? { kind: 'table', id: selected } : null;
+  navigate((s) => { s.view = { kind: 'all', area: null }; s.sel = selected; });
+  $('#view-switch [data-view="all"]').focus({ preventScroll: true });
+}
+
+function openTables() {
+  state.panel = state.sel ? { kind: 'table', id: state.sel } : null;
+  navigate((s) => { s.view = { kind: 'tables', area: null }; });
 }
 
 function openRecent() {
@@ -3142,7 +3474,8 @@ function closePanel() {
     state.sel = null;
     const h = hashFor();
     if (location.hash !== h) { suppressHash = true; location.hash = h; }
-    applyHighlight();
+    if (state.view.kind === 'tables') renderTablesCatalog();
+    else applyHighlight();
     renderBreadcrumb();
   }
   if (had && focusReturn && document.contains(focusReturn) && typeof focusReturn.focus === 'function') {
@@ -3232,10 +3565,12 @@ function renderTablePanel(t) {
 
   const actions = section(null);
   const acts = el('div', 'panel-actions');
+  if (state.view.kind !== 'all') acts.appendChild(smallButton('Show in Schema', () => openSchema(t.id)));
   const impactBtn = el('button', 'btn', 'What breaks if I change this?');
   impactBtn.type = 'button';
   impactBtn.setAttribute('data-testid', 'impact-button');
   impactBtn.addEventListener('click', () => {
+    if (state.view.kind === 'tables') openSchema(t.id);
     state.impact = state.impact === t.id ? null : t.id;
     applyHighlight();
     renderPanel();
@@ -3502,7 +3837,10 @@ function findingCard(f, inTable) {
   if (f.detail) card.appendChild(el('div', 'finding-detail', f.detail));
   const acts = el('div', 'finding-actions');
   if (f.table && byId.has(f.table) && !inTable) {
-    acts.appendChild(linkButton('Show on map', () => selectTable(f.table)));
+    acts.appendChild(linkButton('Show on map', () => {
+      if (state.view.kind === 'tables') openSchema(f.table);
+      else selectTable(f.table);
+    }));
   }
   if (f.fix) {
     const cp = linkButton('Copy fix request', () => copyText(f.fix, cp));
@@ -4293,20 +4631,11 @@ function renderChrome() {
 }
 
 function renderViewSwitch() {
-  const vs = $('#view-switch');
-  if (!vs) return;
-  clear(vs);
-  const btn = (text, fn, pressed) => {
-    const b = el('button', null, text);
-    b.type = 'button';
-    b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
-    b.addEventListener('click', fn);
-    return b;
-  };
   const v = state.view.kind;
-  if (areas.length) vs.appendChild(btn('Areas', openOverview, v === 'overview' || v === 'area'));
-  vs.appendChild(btn('All tables', openAll, v === 'all'));
-  vs.hidden = !vs.childNodes.length;
+  const active = v === 'overview' || v === 'area' ? 'areas' : v;
+  for (const button of $('#view-switch').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.view === active));
+  }
 }
 
 function renderBreadcrumb() {
@@ -4334,11 +4663,12 @@ function renderBreadcrumb() {
       bc.appendChild(sep());
       bc.appendChild(crumb(label(selected), null, true));
     }
-  } else if (v.kind === 'all') {
-    if (areas.length > 1) bc.appendChild(crumb('All areas', openOverview));
-    else bc.appendChild(el('span', 'crumb current', 'All areas'));
-    bc.appendChild(sep());
-    bc.appendChild(crumb('All tables', null, !selected));
+  } else if (v.kind === 'all' || v.kind === 'tables') {
+    if (areas.length) {
+      bc.appendChild(crumb('All areas', openOverview));
+      bc.appendChild(sep());
+    }
+    bc.appendChild(crumb(v.kind === 'all' ? 'Schema' : 'Tables', null, !selected));
     if (selected) {
       bc.appendChild(sep());
       bc.appendChild(crumb(label(selected), null, true));
@@ -4363,7 +4693,8 @@ function openSearch() {
 function closeSearch() {
   $('#search-overlay').hidden = true;
   $('#search-input').value = '';
-  canvas.focus({ preventScroll: true });
+  const target = state.view.kind === 'tables' ? $('#view-switch [data-view="tables"]') : canvas;
+  target.focus({ preventScroll: true });
 }
 
 function rank(text, q) {
@@ -5046,7 +5377,8 @@ function closeTopMost() {
     state.sel = null;
     const h = hashFor();
     if (location.hash !== h) { suppressHash = true; location.hash = h; }
-    applyHighlight();
+    if (state.view.kind === 'tables') renderTablesCatalog();
+    else applyHighlight();
     renderBreadcrumb();
   }
 }
@@ -5066,11 +5398,17 @@ document.addEventListener('keydown', (e) => {
     gotoStep(state.player.i + (e.key === 'ArrowRight' ? 1 : -1));
     return;
   }
+  if (state.view.kind === 'tables') return;
   if (e.key === '0') { state.autoFit = true; fitView(true); return; }
   if (e.key === '+' || e.key === '=') { state.autoFit = false; zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, 1.25, true); return; }
   if (e.key === '-' || e.key === '_') { state.autoFit = false; zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, 0.8, true); return; }
 });
 
+const areasButton = $('#view-switch [data-view="areas"]');
+areasButton.hidden = !areas.length;
+areasButton.addEventListener('click', openOverview);
+$('#view-switch [data-view="all"]').addEventListener('click', () => openSchema());
+$('#view-switch [data-view="tables"]').addEventListener('click', openTables);
 $('#btn-search').addEventListener('click', openSearch);
 $('#btn-tour').addEventListener('click', startTour);
 const tourOfferStart = $('#tour-offer-start');

@@ -25,6 +25,7 @@ skills/dbplan/
     report.mjs                 read-only Git migration reports
   assets/
     viewer.html viewer.css viewer.js   the map page (template)
+    viewer-tables.css viewer-tables.js   the Tables catalog
     serve.mjs                  local server: page, live reload, Ask
     query.mjs                  look things up in plan.json from a terminal
     vendor/                    elkjs, fonts
@@ -175,7 +176,7 @@ Drift: `{ id, kind: "missing-in-db|missing-in-code|column-missing-in-db|column-m
 
 ## The page
 
-`build.mjs` fills `viewer.html`: `/*__CSS__*/`, `/*__ELK__*/`, `/*__APP__*/` and `__PLAN_JSON__` (inside `<script type="application/json" id="plan">`, with `<` written as `\u003c`), fonts as data URIs in place of `__FONT_name__`, and `__CSP__` with a policy that allows only the page's own scripts by SHA-256 hash and connections to `'self'`.
+`build.mjs` fills `viewer.html`: `/*__CSS__*/`, `/*__ELK__*/`, `/*__APP__*/` and `__PLAN_JSON__` (inside `<script type="application/json" id="plan">`, with `<` written as `\u003c`), fonts as data URIs in place of `__FONT_name__`, and `__CSP__` with a policy that allows only the page's own scripts by SHA-256 hash and connections to `'self'`. Catalog styles are appended to the inline styles, and catalog code fills `/*__TABLES__*/` inside the viewer script before hashing. No additional runtime assets are requested.
 
 ## Server API (`serve.mjs`)
 

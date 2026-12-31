@@ -32,6 +32,7 @@ skills/dbplan/
     viewer.html    the map (template the build fills in)
     viewer.css     the map's styles
     viewer.js      the map's app
+    viewer-tables.css and viewer-tables.js  Tables catalog
     serve.mjs      copied into each project's dbplan/ folder; answers through
                    Claude Code, Codex or Mistral Vibe
     query.mjs      becomes dbplan/query.mjs; looks things up from a terminal
@@ -86,6 +87,20 @@ node demo/make.mjs --out /tmp/dbplan-demo.html
 ```bash
 npm test
 ```
+
+For the browser smoke test, run `node demo/make.mjs`, then start
+`node demo/brewline/dbplan/serve.mjs --no-ask --port 4388` in a separate terminal:
+
+```bash
+playwright-cli -s=dbplan open http://127.0.0.1:4388
+playwright-cli -s=dbplan run-code "$(cat tests/browser/schema.js)"
+playwright-cli -s=dbplan close
+```
+
+This uses a separate Playwright CLI installation, not an npm dependency of dbplan.
+For the foreign-key geometry test, copy `tests/fixtures/viewer-schema` into a
+temporary folder, scan and build it with the commands above, serve the generated
+map, and run `tests/browser/schema-edges.js` the same way.
 
 Node's built-in runner does the work; there is nothing to install (`npm test` equals `node --test`). Run it plain, with no path argument: on Node 22 a directory argument such as `node --test tests/` is treated as a glob pattern and fails with "Cannot find module", while plain `node --test` finds the same test files on Node 18, 20 and 22. CI runs the suite on every push and pull request (Linux and Windows on Node 18, 20 and 22), and on macOS when started by hand (Actions → macOS → Run workflow).
 
