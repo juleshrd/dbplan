@@ -4,6 +4,9 @@ All notable changes to dbplan are listed here, in plain language. Versions follo
 
 ## Unreleased
 
+- Keeps the three database views, Search and Health in the header, and groups other actions under Tools.
+- Gives search and schema filtering priority in Tables, with less common filters available on demand.
+
 ## 0.2.0 (2026-12-31)
 
 - Recognizes some generated RLS migrations built from explicit lists.

@@ -51,6 +51,52 @@ function mountTablesCatalog(root) {
   controls.setAttribute('role', 'search');
   controls.setAttribute('aria-label', 'Filter table inventory');
 
+  const primary = el('div', 'tables-catalog-primary');
+  const more = el('div', 'tables-catalog-more');
+  const moreActions = el('div', 'tables-catalog-more-actions');
+  const moreToggle = el('button', 'btn small tables-catalog-more-toggle');
+  moreToggle.type = 'button';
+  moreToggle.id = 'tables-catalog-more-toggle';
+  moreToggle.setAttribute('aria-label', 'More filters');
+  moreToggle.setAttribute('aria-expanded', 'false');
+  moreToggle.setAttribute('aria-controls', 'tables-catalog-more-panel');
+  moreToggle.appendChild(el('span', null, 'More filters'));
+  const moreChevron = el('span', 'tables-catalog-more-chevron', '▾');
+  moreChevron.setAttribute('aria-hidden', 'true');
+  moreToggle.appendChild(moreChevron);
+
+  const moreActive = el('span', 'tables-catalog-more-active');
+  moreActive.id = 'tables-catalog-more-active';
+  moreActive.setAttribute('role', 'status');
+  moreActive.setAttribute('aria-live', 'polite');
+  moreActive.setAttribute('aria-atomic', 'true');
+  moreActive.hidden = true;
+  moreToggle.setAttribute('aria-describedby', moreActive.id);
+
+  const clearAdditionalButton = el('button',
+    'btn small tables-catalog-clear-additional', 'Clear additional filters');
+  clearAdditionalButton.type = 'button';
+  clearAdditionalButton.hidden = true;
+  const clearButton = el('button', 'btn small tables-catalog-clear', 'Clear filters');
+  clearButton.id = 'tables-catalog-clear';
+  clearButton.type = 'button';
+  clearButton.hidden = true;
+
+  const morePanel = el('div', 'tables-catalog-more-panel');
+  morePanel.id = 'tables-catalog-more-panel';
+  morePanel.setAttribute('role', 'group');
+  morePanel.setAttribute('aria-label', 'Additional filters');
+  morePanel.hidden = true;
+
+  const resetActions = el('div', 'tables-catalog-reset-actions');
+  resetActions.appendChild(clearAdditionalButton);
+  resetActions.appendChild(clearButton);
+  moreActions.appendChild(moreToggle);
+  moreActions.appendChild(moreActive);
+  moreActions.appendChild(resetActions);
+  more.appendChild(moreActions);
+  more.appendChild(morePanel);
+
   const searchField = el('div', 'tables-catalog-field tables-catalog-search-field');
   const searchLabel = el('label', 'tables-catalog-label', 'Search tables');
   searchLabel.setAttribute('for', 'tables-catalog-search');
@@ -100,19 +146,17 @@ function mountTablesCatalog(root) {
   kindField.appendChild(kindLabelEl);
   kindField.appendChild(kindSelect);
 
-  controls.appendChild(searchField);
-  controls.appendChild(schemaField);
-  controls.appendChild(kindField);
+  primary.appendChild(searchField);
+  primary.appendChild(schemaField);
+  morePanel.appendChild(kindField);
+  controls.appendChild(primary);
+  controls.appendChild(more);
 
   const empty = el('div', 'tables-catalog-empty');
   empty.id = 'tables-catalog-empty';
   empty.hidden = true;
   const emptyText = el('p', 'tables-catalog-empty-text');
-  const clearButton = el('button', 'btn tables-catalog-clear', 'Clear filters');
-  clearButton.id = 'tables-catalog-clear';
-  clearButton.type = 'button';
   empty.appendChild(emptyText);
-  empty.appendChild(clearButton);
 
   const list = el('ul', 'tables-catalog-list');
   list.id = 'tables-catalog-list';
@@ -159,8 +203,10 @@ function mountTablesCatalog(root) {
 
     const badges = el('div', 'tables-catalog-badges');
     badges.appendChild(el('span', 'tables-catalog-badge tables-catalog-schema-name', schemaName(t)));
-    badges.appendChild(el('span', 'tables-catalog-badge', kindLabel(kindName(t))));
-    if (t.external) badges.appendChild(el('span', 'tables-catalog-badge', 'External'));
+    badges.appendChild(el('span', 'tables-catalog-badge tables-catalog-kind-name', kindLabel(kindName(t))));
+    if (t.external) {
+      badges.appendChild(el('span', 'tables-catalog-badge tables-catalog-external', 'External'));
+    }
     item.appendChild(badges);
 
     if (t.summary) item.appendChild(el('p', 'tables-catalog-summary', t.summary));
@@ -199,6 +245,11 @@ function mountTablesCatalog(root) {
     });
   }
 
+  function setMoreOpen(open) {
+    morePanel.hidden = !open;
+    moreToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
   let selectedRow;
   function syncSelection() {
     const next = rows.get(state.sel);
@@ -222,6 +273,12 @@ function mountTablesCatalog(root) {
     const schemaFilter = schemaSelect.value;
     const kindFilter = kindSelect.value;
     const filtered = !!query || schemaFilter !== 'all' || kindFilter !== 'all';
+    const kindActive = kindFilter !== 'all';
+    moreActive.textContent = kindActive ? 'Kind: ' + kinds.get(kindFilter) : '';
+    moreActive.hidden = !kindActive;
+    moreToggle.dataset.active = kindActive ? 'true' : 'false';
+    clearAdditionalButton.hidden = !kindActive;
+    clearButton.hidden = !filtered;
     let visible = 0;
 
     for (const row of rows.values()) {
@@ -241,7 +298,6 @@ function mountTablesCatalog(root) {
       emptyText.textContent = rows.size ?
         'No tables or views match your filters.' :
         'This map has no tables or views.';
-      clearButton.hidden = !filtered;
     }
     root.scrollTop = scrollTop;
   }
@@ -249,6 +305,19 @@ function mountTablesCatalog(root) {
   searchInput.addEventListener('input', applyFilters);
   schemaSelect.addEventListener('change', applyFilters);
   kindSelect.addEventListener('change', applyFilters);
+  moreToggle.addEventListener('click', () => setMoreOpen(morePanel.hidden));
+  more.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || morePanel.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setMoreOpen(false);
+    moreToggle.focus();
+  });
+  clearAdditionalButton.addEventListener('click', () => {
+    kindSelect.value = 'all';
+    moreToggle.focus();
+    applyFilters();
+  });
   clearButton.addEventListener('click', () => {
     searchInput.value = '';
     schemaSelect.value = 'all';

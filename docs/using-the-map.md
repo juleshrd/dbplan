@@ -14,7 +14,7 @@ The map draws each table as a card, and cards are joined by lines that show whic
 | zoom | scroll with **Control** held, or **+** / **−**, or the zoom buttons bottom-left |
 | fit everything on screen | **0** or **Fit** (bottom left) |
 | search for anything | **/** or **Ctrl/⌘ K** opens search; type a name, column or file |
-| preview a draft migration | **Migration preview** in the header, or in the menu on narrow screens |
+| preview a draft migration | open **Tools** and choose **Migration preview** |
 | close a menu, stop a tour, clear a selection | **Esc** |
 
 Below a zoom of about 0.5 the cards collapse to names only, keeping the overview legible at a distance.
@@ -29,7 +29,7 @@ Below a zoom of about 0.5 the cards collapse to names only, keeping the overview
 
   <img src="images/area.png" alt="Inside one area: its tables in the middle, tables from other areas that point at them on the left and on the right" width="720">
 - **Schema**: every table and view on one board, whatever its area. Cards use SQL names, keys and column types. A declared foreign key connects its source and target columns when those rows are visible. Select or hover over a table to highlight its links. Zoom in to see the columns when the board is too dense.
-- **Tables**: a searchable catalog of tables and views. Filter by SQL schema or search for a table or column name. Open an entry to inspect its structure, then choose **Show in Schema** to see its connections. The catalog does not read or display database rows.
+- **Tables**: a searchable catalog of tables and views. Search by table or column name, or filter by SQL schema. Use **More filters** to narrow results by object kind. The active kind stays visible when the filter is closed. **Clear additional filters** clears only the kind; **Clear filters** resets the whole catalog search. Open an entry to inspect its structure, then choose **Show in Schema** to see its connections. The catalog does not read or display database rows.
 - **Recent work**: appears when there is recent work to show. The changed tables on one board, with what was asked and a note on each.
 
 The browser address tracks your position, so any view can be bookmarked or linked.
@@ -64,19 +64,23 @@ The panel has a **What breaks if I change this?** button that opens the impact v
 
 <img src="images/impact.png" alt="The impact view for a table, listing the tables, views, functions and files that depend on it" width="720">
 
-## Header buttons
+## Header actions
 
 ### Search
 Opens the search overlay. Type to search tables, areas, columns and files. **Arrow keys** move through the results, **Enter** opens the active one, **Escape** closes.
+
+### Health
+Shows a badge when there are active findings, and opens a plain-language list of what the checks found. Each finding has **Show on map**, **Copy fix request**, and **Not a problem**. Under the list, **What was checked** records what each check examined, or why it stayed silent (wrong dialect, not a Supabase project, no code scanned). No badge does not prove that the database is healthy: a check may not have run, or an export may omit the results. See [Health checks](health-checks.md) for what every check looks for.
+
+## Tools
+
+Open **Tools** on any screen size to find guided walkthroughs, migration preview, recent work, display settings, export and help.
 
 ### Start here
 Replays the guided tour shown on a map's first open. It steps through a few key tables with a note at each stop. Use **←** / **→** or the player's **Previous** / **Next** buttons to step through, and **Esc** or the close button to stop.
 
 ### Journeys
 Opens the journeys panel: guided walkthroughs of the database's main paths, like "Someone buys coffee". Pick one and **Play** to step through it on the map. Starting a journey closes the panel.
-
-### Health
-A count of important findings, and a plain-language list of what the checks found. Each finding has **Show on map**, **Copy fix request**, and **Not a problem**. Under the list, **What was checked** records what each check examined, or why it stayed silent (wrong dialect, not a Supabase project, no code scanned). A check with nothing to examine cannot find anything, so a short findings list is not proof of health. See [Health checks](health-checks.md) for what every check looks for.
 
 ### Migration preview
 Opens a keyboard-accessible side panel for checking draft SQL against the current map. Paste SQL into **Draft SQL** and choose **Preview changes**. The heading receives focus when the panel opens; **Tab** moves through the editor, button, result links and **Close**, and **Esc** closes the panel.
@@ -116,9 +120,6 @@ Switches between the light **paper** theme and the dark **blueprint** theme. The
 ### Help
 Opens the About dialog: the project name, table and area counts, when the map was built, the keyboard shortcuts, and the marker legend.
 
-### Menu (narrow screens)
-On narrow screens the header buttons collapse into a menu button. It holds the same actions: Search, Start here, Journeys, Health, Migration preview, Recent work, the Simple/Developer switch, Export, Switch theme and Help.
-
 ## Asking questions
 
 Write your question in the bar at the bottom of the map and hit **Enter**. The reply arrives as a few sentences plus an **answer panel**: the written answer, the tables involved (each with a short note), and a step-by-step walkthrough for sequential answers. Follow-up questions carry the earlier ones as context.
@@ -142,6 +143,6 @@ The AI that answers is read-only: it can read files and run dbplan's lookup scri
 
 ## Touch screens
 
-On a phone or tablet: one finger drags, two fingers pinch to zoom, a tap opens a card's details in the panel. The top bar wraps; buttons shrink to icons, and the menu button holds the same actions.
+On a phone or tablet: one finger drags, two fingers pinch to zoom, and a tap opens a card's details. Areas, Schema, Tables, Search, Health and Tools stay available in the header.
 
-<img src="images/phone.png" alt="The map on a phone: the top bar collapses to a menu button and the areas stack in one column" width="240">
+<img src="images/phone.png" alt="The map on a phone, with areas stacked in one column" width="240">

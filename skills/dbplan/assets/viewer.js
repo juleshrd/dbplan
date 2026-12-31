@@ -325,8 +325,11 @@ window.addEventListener('hashchange', () => {
 function setTheme(theme, persist = true) {
   document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
   if (persist) store.set('dbplan.theme', document.documentElement.dataset.theme);
+  const dark = document.documentElement.dataset.theme === 'dark';
   const btn = $('#btn-theme');
-  if (btn) btn.setAttribute('aria-label', document.documentElement.dataset.theme === 'dark' ? 'Switch to paper' : 'Switch to blueprint');
+  if (btn) btn.setAttribute('aria-label', dark ? 'Switch to paper' : 'Switch to blueprint');
+  const status = $('#theme-status-value');
+  if (status) status.textContent = dark ? 'Blueprint' : 'Paper';
 }
 function initialTheme() {
   const stored = store.get('dbplan.theme', null);
@@ -338,11 +341,7 @@ function setMode(mode, persist = true) {
   state.mode = mode === 'developer' ? 'developer' : 'simple';
   if (persist) store.set('dbplan.mode', state.mode);
   for (const b of document.querySelectorAll('#mode-switch button')) {
-    b.setAttribute('aria-pressed', b.dataset.mode === state.mode ? 'true' : 'false');
-  }
-  const menuSeg = $('#menu-pop .segmented');
-  if (menuSeg) for (const b of menuSeg.querySelectorAll('button')) {
-    b.setAttribute('aria-pressed', b.dataset.mode === state.mode ? 'true' : 'false');
+    b.setAttribute('aria-checked', b.dataset.mode === state.mode ? 'true' : 'false');
   }
 }
 
@@ -3862,6 +3861,10 @@ function findingCard(f, inTable) {
 }
 
 function renderHealthPanel() {
+  if (exported && !findings.length && !checks.length) {
+    panelEl.appendChild(panelHead('Health', null, 'No findings or check results are included in this copy.', null));
+    return;
+  }
   const active = findings.filter(f => !state.dismissed.has(f.id));
   const dismissed = findings.filter(f => state.dismissed.has(f.id));
   panelEl.appendChild(panelHead('Health', null,
@@ -4612,20 +4615,38 @@ function renderHealthCount() {
   const active = findings.filter(f => !state.dismissed.has(f.id));
   const high = active.filter(f => f.severity === 'high').length;
   const med = active.filter(f => f.severity === 'medium').length;
-  const n = high + med;
-  if (!n) { count.hidden = true; return; }
-  count.hidden = false;
-  count.textContent = String(n);
-  count.className = 'count' + (high ? ' has-high' : '');
+  const low = active.filter(f => f.severity === 'low').length;
+  const n = active.length;
+  const parts = [];
+  if (high) parts.push(high + ' high');
+  if (med) parts.push(med + ' medium');
+  if (low) parts.push(low + ' low');
+  const status = n ? n + ' active ' + (n === 1 ? 'finding' : 'findings') + ': ' + parts.join(', ') : '';
+  count.hidden = !n;
+  count.textContent = n ? String(n) : '';
+  count.className = 'count' + (high ? ' has-high' : med ? ' has-medium' : '');
+  if (status) count.setAttribute('aria-label', status);
+  else count.removeAttribute('aria-label');
+  const button = $('#btn-health');
+  if (status) button.setAttribute('aria-label', 'Health: ' + status);
+  else button.removeAttribute('aria-label');
 }
 
 function renderChrome() {
   $('#project-name').textContent = meta.project || 'Database';
   document.title = (meta.project ? meta.project + ' · ' : '') + 'dbplan';
   renderHealthCount();
-  $('#btn-recent').hidden = !((plan.recent && plan.recent.tasks || []).length);
-  $('#btn-tour').hidden = !tour.length;
-  $('#btn-journeys').hidden = !journeys.length;
+  const recentButton = $('#btn-recent');
+  const tourButton = $('#btn-tour');
+  const journeysButton = $('#btn-journeys');
+  const previewButton = $('#btn-preview');
+  if (recentButton) recentButton.hidden = !((plan.recent && plan.recent.tasks || []).length);
+  if (tourButton) tourButton.hidden = !tour.length;
+  if (journeysButton) journeysButton.hidden = !journeys.length;
+  // demo/make.mjs --out marks the plan as exported but keeps the template.
+  // Browser exports also remove this node, so both forms need optional handling.
+  if (previewButton) previewButton.hidden = exported;
+  syncMenuGroups();
   renderViewSwitch();
   renderBreadcrumb();
 }
@@ -5193,12 +5214,17 @@ function renderInline(parent, text) {
 
 /* ---------------------------------------------------------------- export */
 
+let exportFocusReturn = null;
 function openExport() {
+  exportFocusReturn = document.activeElement;
   $('#export-dialog').hidden = false;
   $('#export-go').focus();
 }
 function closeExport() {
+  const target = exportFocusReturn;
+  exportFocusReturn = null;
   $('#export-dialog').hidden = true;
+  if (target && document.contains(target) && typeof target.focus === 'function') target.focus({ preventScroll: true });
 }
 
 function buildExport() {
@@ -5279,8 +5305,8 @@ function renderHelp() {
     ['/', 'Search (or Control K)'],
     ['0', 'Fit the map to the screen'],
     ['+ and -', 'Zoom in and out'],
-    ['Arrow keys', 'Move through a tour or journey'],
-    ['Escape', 'Close the top most panel or dialog'],
+    ['Arrow keys', 'Move through a tour, journey or the Tools menu'],
+    ['Escape', 'Close the top most panel, dialog or menu and return focus'],
     ['Enter on a card', 'Open its details'],
     ['Drag', 'Pan the map. Control + wheel or pinch zooms'],
   ];
@@ -5311,57 +5337,108 @@ function renderHelp() {
   body.appendChild(el('p', 'muted', 'In Developer mode the cards show real names and column types; the constraint words are in the details panel and in each row\'s tooltip.'));
 }
 
+let helpFocusReturn = null;
 function openHelp() {
+  helpFocusReturn = document.activeElement;
   $('#help-dialog').hidden = false;
   $('#help-close').focus();
 }
 function closeHelp() {
+  const target = helpFocusReturn;
+  helpFocusReturn = null;
   $('#help-dialog').hidden = true;
+  if (target && document.contains(target) && typeof target.focus === 'function') target.focus({ preventScroll: true });
 }
 
-/* ---------------------------------------------------------------- menu (narrow screens) */
+/* ---------------------------------------------------------------- Tools menu */
 
-function buildMenu() {
-  const menu = $('#menu-pop');
-  clear(menu);
-  const item = (label2, fn) => {
-    const b = el('button', 'tbtn', label2);
-    b.type = 'button';
-    b.setAttribute('role', 'menuitem');
-    b.addEventListener('click', () => { toggleMenu(false); fn(); });
-    return b;
-  };
-  menu.appendChild(item('Search', openSearch));
-  if (tour.length) menu.appendChild(item('Start here', startTour));
-  if (journeys.length) menu.appendChild(item('Journeys', () => openPanel({ kind: 'journeys' })));
-  menu.appendChild(item('Health', () => openPanel({ kind: 'health' })));
-  if (!exported) menu.appendChild(item('Migration preview', openPreview));
-  if (((plan.recent && plan.recent.tasks) || []).length) menu.appendChild(item('Recent work', openRecent));
-  menu.appendChild(el('div', 'menu-sep'));
-  const seg = el('div', 'segmented');
-  seg.setAttribute('role', 'group');
-  seg.setAttribute('aria-label', 'Detail level');
-  for (const m of ['simple', 'developer']) {
-    const b = el('button', null, cap(m));
-    b.type = 'button';
-    b.setAttribute('data-mode', m);
-    b.setAttribute('aria-pressed', state.mode === m ? 'true' : 'false');
-    b.addEventListener('click', () => { setMode(m); renderCanvas(); });
-    seg.appendChild(b);
+function syncMenuGroups() {
+  for (const group of $('#menu-pop').querySelectorAll('.menu-group')) {
+    const items = Array.from(group.querySelectorAll('[role^="menuitem"]'));
+    group.hidden = !items.length || items.every(item => item.hidden);
   }
-  menu.appendChild(seg);
-  menu.appendChild(item('Export', openExport));
-  menu.appendChild(item('Switch theme', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')));
-  menu.appendChild(item('Help', openHelp));
 }
 
-function toggleMenu(force) {
+function menuItems() {
+  return Array.from($('#menu-pop').querySelectorAll('[role^="menuitem"]')).filter(item =>
+    !item.closest('[hidden]') && !item.disabled && item.getAttribute('aria-disabled') !== 'true');
+}
+
+function focusMenuItem(index) {
+  const items = menuItems();
+  if (!items.length) { toggleMenu(false, true); return; }
+  const normalized = (index + items.length) % items.length;
+  for (const item of items) item.tabIndex = -1;
+  const target = items[normalized];
+  target.tabIndex = 0;
+  target.focus({ preventScroll: true });
+}
+
+function toggleMenu(force, returnFocus = false) {
   const menu = $('#menu-pop');
   const btn = $('#btn-menu');
-  const open = force != null ? force : menu.hidden;
+  const open = force != null ? Boolean(force) : menu.hidden;
   menu.hidden = !open;
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    focusMenuItem(0);
+    return;
+  }
+  for (const item of menu.querySelectorAll('[role^="menuitem"]')) item.tabIndex = -1;
+  if (returnFocus) btn.focus({ preventScroll: true });
 }
+
+function bindMenuAction(selector, fn) {
+  const button = $(selector);
+  if (!button) return;
+  button.addEventListener('click', () => {
+    if (button.disabled || button.getAttribute('aria-disabled') === 'true') return;
+    // Panels remember this focus and return here when they close. Dialogs
+    // store it directly. The action then moves focus into its own surface.
+    toggleMenu(false, true);
+    fn();
+  });
+}
+
+$('#menu-pop').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleMenu(false, true);
+    return;
+  }
+  if (e.key === 'Tab') {
+    // Focus the trigger before the browser performs its normal Tab move.
+    // The next stop is therefore the canvas, or Health for Shift + Tab.
+    toggleMenu(false, true);
+    return;
+  }
+  const items = menuItems();
+  const current = items.indexOf(document.activeElement);
+  let next = null;
+  if (e.key === 'ArrowDown') next = current < 0 ? 0 : current + 1;
+  else if (e.key === 'ArrowUp') next = current < 0 ? items.length - 1 : current - 1;
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = items.length - 1;
+  if (next == null) return;
+  e.preventDefault();
+  e.stopPropagation();
+  focusMenuItem(next);
+});
+
+$('#btn-menu').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  e.stopPropagation();
+  toggleMenu(true);
+  if (e.key === 'ArrowUp') focusMenuItem(menuItems().length - 1);
+});
+
+document.addEventListener('pointerdown', (e) => {
+  const menu = $('#menu-pop');
+  const btn = $('#btn-menu');
+  if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) toggleMenu(false);
+});
 
 /* ---------------------------------------------------------------- global events */
 
@@ -5369,7 +5446,7 @@ function closeTopMost() {
   if (!$('#export-dialog').hidden) { closeExport(); return; }
   if (!$('#help-dialog').hidden) { closeHelp(); return; }
   if (!$('#search-overlay').hidden) { closeSearch(); return; }
-  if (!$('#menu-pop').hidden) { toggleMenu(false); return; }
+  if (!$('#menu-pop').hidden) { toggleMenu(false, true); return; }
   if (state.player) { closePlayer(); return; }
   if (!askPanelEl.hidden) { closeAskPanel(); return; }
   if (state.panel) { closePanel(); return; }
@@ -5390,6 +5467,7 @@ document.addEventListener('keydown', (e) => {
   if (typing) return;
   if (e.key === '/' || ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K'))) {
     e.preventDefault();
+    if (!$('#menu-pop').hidden) toggleMenu(false);
     openSearch();
     return;
   }
@@ -5410,19 +5488,18 @@ areasButton.addEventListener('click', openOverview);
 $('#view-switch [data-view="all"]').addEventListener('click', () => openSchema());
 $('#view-switch [data-view="tables"]').addEventListener('click', openTables);
 $('#btn-search').addEventListener('click', openSearch);
-$('#btn-tour').addEventListener('click', startTour);
+bindMenuAction('#btn-tour', startTour);
 const tourOfferStart = $('#tour-offer-start');
 if (tourOfferStart) tourOfferStart.addEventListener('click', startTour);
 const tourOfferClose = $('#tour-offer-close');
 if (tourOfferClose) tourOfferClose.addEventListener('click', () => hideTourOffer(true));
-$('#btn-journeys').addEventListener('click', () => openPanel({ kind: 'journeys' }));
+bindMenuAction('#btn-journeys', () => openPanel({ kind: 'journeys' }));
 $('#btn-health').addEventListener('click', () => openPanel({ kind: 'health' }));
-const previewButton = $('#btn-preview');
-if (previewButton) previewButton.addEventListener('click', openPreview);
-$('#btn-recent').addEventListener('click', openRecent);
-$('#btn-export').addEventListener('click', openExport);
+bindMenuAction('#btn-preview', openPreview);
+bindMenuAction('#btn-recent', openRecent);
+bindMenuAction('#btn-export', openExport);
 $('#btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
-$('#btn-help').addEventListener('click', openHelp);
+bindMenuAction('#btn-help', openHelp);
 $('#btn-menu').addEventListener('click', () => toggleMenu());
 $('#help-close').addEventListener('click', closeHelp);
 $('#help-dialog').addEventListener('click', (e) => { if (e.target === $('#help-dialog')) closeHelp(); });
@@ -5442,7 +5519,7 @@ function renderAll() {
 function boot() {
   setTheme(initialTheme(), false);
   setMode(state.mode, false);
-  buildMenu();
+  renderChrome();
   renderHelp();
   renderAskBar();
   const start = () => {

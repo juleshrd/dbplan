@@ -46,30 +46,47 @@
         <span class="tbtn-label">Search</span>
         <kbd class="kbd">/</kbd>
       </button>
-      <button type="button" id="btn-tour" class="tbtn" data-testid="tour-button">Start here</button>
-      <button type="button" id="btn-journeys" class="tbtn" data-testid="journeys-button">Journeys</button>
-      <button type="button" id="btn-health" class="tbtn" data-testid="health-button">Health<span id="health-count" class="count" hidden></span></button>
-      <button type="button" id="btn-preview" class="tbtn" data-testid="preview-button">Migration preview</button>
-      <button type="button" id="btn-recent" class="tbtn" data-testid="recent-button" hidden>Recent work</button>
-      <div id="mode-switch" class="segmented" data-testid="mode-switch" role="group" aria-label="Detail level">
-        <button type="button" data-mode="simple" aria-pressed="true">Simple</button>
-        <button type="button" data-mode="developer" aria-pressed="false">Developer</button>
-      </div>
-      <button type="button" id="btn-export" class="tbtn" data-testid="export-button">Export</button>
-      <button type="button" id="btn-theme" class="tbtn icon-only" data-testid="theme-toggle" aria-label="Switch between paper and blueprint">
-        <svg class="icon icon-sun" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="3.2" class="icon-stroke"/><path d="M8 1.5 V3 M8 13 V14.5 M1.5 8 H3 M13 8 H14.5 M3.4 3.4 L4.4 4.4 M11.6 11.6 L12.6 12.6 M12.6 3.4 L11.6 4.4 M4.4 11.6 L3.4 12.6" class="icon-stroke"/></svg>
-        <svg class="icon icon-moon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M13.5 9.5 A6 6 0 0 1 6.5 2.5 A6 6 0 1 0 13.5 9.5 Z" class="icon-stroke"/></svg>
-      </button>
-      <button type="button" id="btn-help" class="tbtn icon-only" aria-label="Help and keyboard shortcuts">
-        <svg class="icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.2" class="icon-stroke"/><path d="M6.2 6.2 A1.9 1.9 0 1 1 8 9 V9.6" class="icon-stroke"/><circle cx="8" cy="11.6" r="0.9" class="icon-fill"/></svg>
-      </button>
-      <button type="button" id="btn-menu" class="tbtn icon-only" aria-label="Menu" aria-expanded="false" aria-controls="menu-pop">
+      <button type="button" id="btn-health" class="tbtn" data-testid="health-button">Health<span id="health-count" class="count" role="status" aria-atomic="true" hidden></span></button>
+      <button type="button" id="btn-menu" class="tbtn tools-button" data-testid="tools-button" aria-label="Tools" title="Tools" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-pop">
         <svg class="icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M2.5 4.5 H13.5 M2.5 8 H13.5 M2.5 11.5 H13.5" class="icon-stroke"/></svg>
+        <span class="tbtn-label tools-label">Tools</span>
       </button>
     </div>
   </header>
 
-  <div id="menu-pop" class="menu-pop" hidden role="menu" aria-label="Menu"></div>
+  <div id="menu-pop" class="menu-pop" hidden role="menu" aria-label="Tools" aria-orientation="vertical">
+    <div class="menu-group" role="group" aria-labelledby="menu-explore-label">
+      <div id="menu-explore-label" class="menu-label">Explore</div>
+      <button type="button" id="btn-tour" class="tbtn menu-item" data-testid="tour-button" role="menuitem" tabindex="-1">Start here</button>
+      <button type="button" id="btn-journeys" class="tbtn menu-item" data-testid="journeys-button" role="menuitem" tabindex="-1">Journeys</button>
+      <button type="button" id="btn-recent" class="tbtn menu-item" data-testid="recent-button" role="menuitem" tabindex="-1" hidden>Recent work</button>
+    </div>
+    <div class="menu-group" role="group" aria-labelledby="menu-check-label">
+      <div id="menu-check-label" class="menu-label">Check</div>
+      <button type="button" id="btn-preview" class="tbtn menu-item" data-testid="preview-button" role="menuitem" tabindex="-1">Migration preview</button>
+    </div>
+    <div class="menu-group" role="group" aria-labelledby="menu-display-label">
+      <div id="menu-display-label" class="menu-label">Display</div>
+      <div id="mode-switch" class="segmented menu-mode" data-testid="mode-switch" role="group" aria-label="Detail level">
+        <button type="button" data-mode="simple" role="menuitemradio" aria-checked="true" tabindex="-1">Simple</button>
+        <button type="button" data-mode="developer" role="menuitemradio" aria-checked="false" tabindex="-1">Developer</button>
+      </div>
+      <button type="button" id="btn-theme" class="tbtn menu-item" data-testid="theme-toggle" role="menuitem" tabindex="-1" aria-label="Switch to blueprint" aria-describedby="theme-status">
+        <svg class="icon icon-sun" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="3.2" class="icon-stroke"/><path d="M8 1.5 V3 M8 13 V14.5 M1.5 8 H3 M13 8 H14.5 M3.4 3.4 L4.4 4.4 M11.6 11.6 L12.6 12.6 M12.6 3.4 L11.6 4.4 M4.4 11.6 L3.4 12.6" class="icon-stroke"/></svg>
+        <svg class="icon icon-moon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M13.5 9.5 A6 6 0 0 1 6.5 2.5 A6 6 0 1 0 13.5 9.5 Z" class="icon-stroke"/></svg>
+        <span>Theme</span>
+        <span id="theme-status" class="menu-status"><span class="sr-only">Current theme: </span><span id="theme-status-value">Paper</span></span>
+      </button>
+    </div>
+    <div class="menu-group" role="group" aria-labelledby="menu-share-label">
+      <div id="menu-share-label" class="menu-label">Share and help</div>
+      <button type="button" id="btn-export" class="tbtn menu-item" data-testid="export-button" role="menuitem" tabindex="-1">Export</button>
+      <button type="button" id="btn-help" class="tbtn menu-item" role="menuitem" tabindex="-1" aria-label="Help and keyboard shortcuts">
+        <svg class="icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.2" class="icon-stroke"/><path d="M6.2 6.2 A1.9 1.9 0 1 1 8 9 V9.6" class="icon-stroke"/><circle cx="8" cy="11.6" r="0.9" class="icon-fill"/></svg>
+        <span>Help and keyboard shortcuts</span>
+      </button>
+    </div>
+  </div>
 
   <main id="main">
     <div id="canvas" data-testid="canvas" tabindex="0" role="application" aria-label="Database map. Drag to pan, Control plus wheel to zoom, 0 to fit.">

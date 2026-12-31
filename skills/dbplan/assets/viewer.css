@@ -220,8 +220,8 @@ body {
 }
 .count.has-high { background: rgba(197, 57, 43, 0.12); color: var(--high-text); }
 [data-theme="dark"] .count.has-high { background: rgba(232, 120, 107, 0.15); }
-.count.ok { background: rgba(30, 138, 90, 0.12); color: var(--green-text); }
-[data-theme="dark"] .count.ok { background: rgba(92, 200, 150, 0.15); }
+.count.has-medium { background: rgba(183, 121, 31, 0.12); color: var(--medium-text); }
+[data-theme="dark"] .count.has-medium { background: rgba(217, 164, 65, 0.15); }
 
 .segmented {
   display: inline-flex;
@@ -241,13 +241,15 @@ body {
   cursor: pointer;
 }
 .segmented button + button { border-left: 1px solid var(--hairline); }
-.segmented button[aria-pressed="true"] {
+.segmented button[aria-pressed="true"],
+.segmented button[aria-checked="true"] {
   background: var(--ink);
   color: var(--paper);
 }
-.segmented button:hover:not([aria-pressed="true"]) { background: var(--hover); color: var(--ink); }
+.segmented button:hover:not([aria-pressed="true"]):not([aria-checked="true"]) { background: var(--hover); color: var(--ink); }
+.segmented button:disabled { opacity: 0.5; cursor: default; }
 
-#btn-menu { display: none; }
+#btn-menu { flex: none; }
 
 .menu-pop {
   position: fixed;
@@ -256,17 +258,51 @@ body {
   z-index: 60;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 220px;
-  padding: 8px;
+  width: max-content;
+  min-width: 280px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  padding: 6px;
   background: var(--card);
   border: 1px solid var(--hairline);
   border-radius: 4px;
   box-shadow: var(--shadow);
 }
-.menu-pop .tbtn { justify-content: flex-start; width: 100%; }
-.menu-pop .menu-sep { height: 1px; background: var(--hairline); margin: 4px 0; }
-.menu-pop .segmented { align-self: flex-start; margin: 4px 6px; }
+.menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.menu-group:last-child { border-bottom: 0; }
+.menu-label {
+  padding: 4px 8px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.menu-pop .tbtn {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  text-align: left;
+}
+.menu-pop .tbtn:disabled { opacity: 0.5; cursor: default; }
+.menu-pop .menu-status { margin-left: auto; padding-left: 16px; color: var(--muted); font-size: 12px; }
+.menu-pop .segmented.menu-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-self: stretch;
+  margin: 2px 6px 4px;
+}
+.menu-mode button { width: 100%; }
+.menu-pop .tbtn:focus-visible,
+.menu-pop .segmented button:focus-visible { outline-offset: -2px; }
 
 /* ---------------------------------------------------------------- main */
 
@@ -1482,13 +1518,25 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 
 @media (max-width: 1100px) {
-  #topbar-actions .tbtn:not(#btn-menu):not(.keep) { display: none; }
-  #topbar-actions .segmented { display: none; }
-  #btn-menu { display: inline-flex; }
+  #topbar { gap: 8px; }
+  .project-name { max-width: 140px; }
   #breadcrumb { font-size: 12px; }
+  #btn-search .kbd { display: none; }
 }
 
 @media (max-width: 720px) {
+  #topbar { gap: 6px; padding: 0 8px; }
+  #topbar-actions { gap: 2px; }
+  #btn-search .tbtn-label, #btn-search .kbd, #btn-menu .tools-label { display: none; }
+  #btn-search, #btn-menu { padding: 5px 9px; }
+  #btn-health { padding-left: 7px; padding-right: 7px; }
+  .menu-pop {
+    top: 60px;
+    width: min(320px, calc(100vw - 16px));
+    min-width: 0;
+    max-width: none;
+    max-height: calc(100vh - 68px);
+  }
   #panel, #ask-panel {
     position: fixed;
     top: 0;
@@ -1521,6 +1569,8 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 
 @media (max-width: 480px) {
+  #topbar { gap: 4px; }
+  .project-name { max-width: 72px; }
   /* Each changed column becomes a labeled Before/After block rather than
      squeezing two long identifiers or types into a phone-width table. */
   .preview-columns thead {
