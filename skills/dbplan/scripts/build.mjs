@@ -4,7 +4,7 @@
 //
 // Usage: node build.mjs [root] [--engine claude|codex|vibe] [--refresh] [--help]
 
-import { copyFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runChecks } from './lib/health.mjs';
@@ -16,6 +16,17 @@ import { quotePath, resolveRoot, runScan } from './scan.mjs';
 
 const SCRIPT_DIR = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const ASSETS_DIR = realpathSync(join(SCRIPT_DIR, '..', 'assets'));
+// preview.mjs uses sql-schema.mjs and changes.mjs. Their relative imports
+// add sql-tokens.mjs, model.mjs and drift.mjs; no other lib files are needed
+// by the generated server.
+const PREVIEW_RUNTIME_FILES = [
+  'preview.mjs',
+  'sql-schema.mjs',
+  'sql-tokens.mjs',
+  'model.mjs',
+  'changes.mjs',
+  'drift.mjs',
+];
 
 const HELP = `Usage: node build.mjs [root] [--engine claude|codex|vibe] [--refresh] [--help]
 
@@ -150,6 +161,8 @@ export function runBuild(root, options = {}) {
   writeFileSync(planPath, JSON.stringify(plan, null, 2) + '\n');
   const html = renderPage({ plan, assetsDir: ASSETS_DIR });
   writeFileSync(join(dbplanDir, 'index.html'), html);
+  // Preview must use this build's schema, not a later standalone scan.
+  writeFileSync(join(cacheDir, 'preview-schema.json'), JSON.stringify(schema, null, 2) + '\n');
 
   const copied = [];
   for (const f of ['serve.mjs', 'query.mjs']) {
@@ -162,6 +175,25 @@ export function runBuild(root, options = {}) {
         level: 'warning',
         message: `${f} is missing from the skill assets; the map page works, but the local server and the query tool were not copied.`,
       });
+    }
+  }
+
+  // Keep the generated server standalone, but do not make preview a required
+  // part of older skill installations.
+  if (existsSync(join(SCRIPT_DIR, 'lib', 'preview.mjs'))) {
+    const runtimeDir = join(dbplanDir, 'lib');
+    mkdirSync(runtimeDir, { recursive: true });
+    for (const f of PREVIEW_RUNTIME_FILES) {
+      const from = join(SCRIPT_DIR, 'lib', f);
+      if (!existsSync(from)) {
+        problems.push({
+          level: 'warning',
+          message: `${f} is missing from the skill lib; migration preview will be unavailable.`,
+        });
+        continue;
+      }
+      copyFileSync(from, join(runtimeDir, f));
+      copied.push(`lib/${f}`);
     }
   }
 
