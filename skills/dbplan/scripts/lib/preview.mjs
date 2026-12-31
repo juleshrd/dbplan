@@ -7,6 +7,7 @@
 
 import { applySql } from './sql-schema.mjs';
 import { diffSchemas } from './changes.mjs';
+import { isBookkeepingTable } from './drift.mjs';
 import { splitStatements } from './sql-tokens.mjs';
 import { findColumn, findTable, idEq, tableId } from './model.mjs';
 
@@ -300,6 +301,13 @@ function recognized(tokens) {
   return validAlterTable(tokens) || validDropTable(tokens);
 }
 
+function statementTable(schema, tokens) {
+  let i = afterIfExists(tokens, 2, false);
+  if (isWord(tokens[i], 'only')) i++;
+  const ident = readIdentifier(tokens, i);
+  return ident ? findTable(schema, tableId(ident.schema, ident.name)) : null;
+}
+
 // Capture the DROP target and, for DROP COLUMN, incoming foreign keys before
 // changing the clone. A plain DROP does not prove that a database cascaded.
 function dropState(schema, tokens, kind) {
@@ -376,11 +384,57 @@ function usageFor(schema, table) {
   return usage;
 }
 
+function usableTable(table) {
+  return !!table && !table.external && !isBookkeepingTable(table.id ?? table.name);
+}
+
+function columnSnapshot(column) {
+  return { name: column.name, type: column.type };
+}
+
+// Match exact names so case-preserving identifiers are never folded together.
+// Additions and type changes follow the after table; removals follow the before
+// table, matching the order used by the structural details.
+function changedColumns(before, after) {
+  const beforeColumns = (before && before.columns) || [];
+  const afterColumns = (after && after.columns) || [];
+  const beforeByName = new Map(beforeColumns.map((column) => [column.name, column]));
+  const afterByName = new Map(afterColumns.map((column) => [column.name, column]));
+  const columns = [];
+
+  for (const column of afterColumns) {
+    const previous = beforeByName.get(column.name);
+    if (!previous) {
+      columns.push({ before: null, after: columnSnapshot(column) });
+    } else if (previous.type !== column.type) {
+      columns.push({ before: columnSnapshot(previous), after: columnSnapshot(column) });
+    }
+  }
+  for (const column of beforeColumns) {
+    if (!afterByName.has(column.name)) {
+      columns.push({ before: columnSnapshot(column), after: null });
+    }
+  }
+  return columns;
+}
+
+function columnDetails(columns) {
+  return columns.map((pair) => {
+    if (pair.before && pair.after) {
+      return `Changed column ${pair.after.name} from ${pair.before.type} to ${pair.after.type}`;
+    }
+    return pair.after
+      ? `Added column ${pair.after.name}`
+      : `Removed column ${pair.before.name}`;
+  });
+}
+
 export function previewMigration(schema, sql) {
   const dialect = schema.dialect || 'postgres';
   const draft = structuredClone(schema);
   if (!Array.isArray(draft.warnings)) draft.warnings = [];
   const warnings = [];
+  const touchedTables = new Set();
   let partial = false;
   let statements;
   try {
@@ -399,6 +453,11 @@ export function previewMigration(schema, sql) {
     const state = kind === 'drop-column' || kind === 'drop-table'
       ? dropState(draft, statement.tokens, kind)
       : null;
+    if (state) touchedTables.add(state.table);
+    if (kind === 'add-column' || kind === 'rename-column') {
+      const table = statementTable(draft, statement.tokens);
+      if (table) touchedTables.add(table.id);
+    }
     if (state && dependenciesFor(draft, state.table).length > 0) {
       warnings.push({ line: statement.line, message: DROP_DEPENDENCY_MESSAGE });
       partial = true;
@@ -413,10 +472,60 @@ export function previewMigration(schema, sql) {
     }
   }
 
-  const changes = diffSchemas(schema, draft).map((change) => ({
-    ...change,
-    dependencies: dependenciesFor(schema, change.table),
-    usage: usageFor(schema, change.table),
-  }));
+  const structuralChanges = diffSchemas(schema, draft);
+  if (structuralChanges.length === 0 && touchedTables.size === 0) {
+    return { changes: [], warnings, partial };
+  }
+
+  // The generic diff folds names for its details. Keep it as the source of
+  // ordinary changes, but inspect only touched tables for exact-name changes
+  // it cannot represent (notably a quoted case-only rename).
+  const keyFor = (id) => String(id).toLowerCase();
+  const needed = new Set();
+  for (const id of touchedTables) needed.add(keyFor(id));
+  for (const change of structuralChanges) needed.add(keyFor(change.table));
+  const beforeTables = new Map();
+  const afterTables = new Map();
+  for (const table of schema.tables || []) {
+    const key = keyFor(table.id);
+    if (needed.has(key)) beforeTables.set(key, table);
+  }
+  for (const table of draft.tables || []) {
+    const key = keyFor(table.id);
+    if (needed.has(key)) afterTables.set(key, table);
+  }
+
+  const changeKeys = new Set(structuralChanges.map((change) => keyFor(change.table)));
+  const changes = structuralChanges.map((change) => {
+    const key = keyFor(change.table);
+    return {
+      ...change,
+      columns: changedColumns(beforeTables.get(key), afterTables.get(key)),
+      dependencies: dependenciesFor(schema, change.table),
+      usage: usageFor(schema, change.table),
+    };
+  });
+
+  for (const id of touchedTables) {
+    const key = keyFor(id);
+    if (changeKeys.has(key)) continue;
+    const before = beforeTables.get(key);
+    const after = afterTables.get(key);
+    const columns = changedColumns(before, after);
+    if (!columns.length || (before && !usableTable(before)) || (after && !usableTable(after))) continue;
+    const table = after || before;
+    const change = !before ? 'new' : !after ? 'removed' : 'changed';
+    changes.push({
+      table: table.id,
+      change,
+      details: before && after
+        ? columnDetails(columns)
+        : [after ? `Created table ${after.name}` : `Removed table ${before.name}`],
+      columns,
+      dependencies: dependenciesFor(schema, table.id),
+      usage: usageFor(schema, table.id),
+    });
+    changeKeys.add(key);
+  }
   return { changes, warnings, partial };
 }

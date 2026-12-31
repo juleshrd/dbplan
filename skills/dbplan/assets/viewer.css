@@ -1230,6 +1230,7 @@ body {
 }
 [data-theme="dark"] .preview-error { background: rgba(232, 120, 107, 0.12); border-color: rgba(232, 120, 107, 0.4); }
 .preview-partial { margin: 12px 0; overflow-wrap: anywhere; }
+.preview-partial-badge { flex: none; white-space: nowrap; }
 .preview-empty { color: var(--muted); }
 .preview-warning {
   display: flex;
@@ -1264,6 +1265,65 @@ body {
 .preview-change .usage-row { flex-wrap: wrap; }
 .preview-change .usage-path { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .preview-change .usage-row .btn { margin-left: auto; }
+.preview-results > .preview-caveat { margin: 12px 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.preview-review-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+  margin-top: 10px;
+}
+.preview-review-picker { grid-column: 1 / -1; grid-row: 1; min-width: 0; }
+.preview-review-previous { grid-column: 1; grid-row: 2; }
+.preview-review-next { grid-column: 2; grid-row: 2; }
+.preview-review-label { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; }
+.preview-review-select {
+  display: block;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  font: inherit;
+}
+.preview-review-position { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.preview-review-help { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.preview-map-focus-status {
+  margin-top: 10px;
+  padding: 7px 9px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#preview-clear-focus { margin-top: 6px; }
+.preview-review-card { min-width: 0; }
+.preview-draft-evidence { padding-left: 8px; border-left: 2px solid var(--green); }
+.preview-table-evidence { padding-left: 8px; border-left: 2px solid var(--hairline); }
+.preview-columns {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.preview-columns th, .preview-columns td {
+  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.preview-columns th { color: var(--muted); background: var(--hover); font-family: var(--sans); font-weight: 600; }
+.preview-column-name { font-family: var(--mono); font-weight: 500; overflow-wrap: anywhere; }
+.preview-column-type { margin-top: 2px; color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }
+.preview-column-missing { color: var(--muted); font-style: italic; }
+.preview-dependency-source { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.preview-usage-how { color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 /* ---------------------------------------------------------------- player */
 
@@ -1397,6 +1457,7 @@ button:focus:not(:focus-visible) { outline: none; }
 
 @media (pointer: coarse), (max-width: 720px) {
   .tbtn { min-height: 40px; }
+  .preview-review-select { min-height: 40px; }
   .btn { min-height: 40px; }
   .zoom-controls button { width: 40px; min-height: 40px; }
   .view-switch button { min-height: 40px; }
@@ -1441,8 +1502,47 @@ button:focus:not(:focus-visible) { outline: none; }
     border-top: 0;
   }
   #ask-panel { order: 0; }
+  /* Map focus keeps the review open as a lower sheet so the focused card
+     remains visible above it. Other panels keep their full-screen layout. */
+  #panel.preview-panel.preview-map-focused {
+    top: auto;
+    height: min(62vh, 560px);
+    border-top: 1px solid var(--hairline);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.12);
+  }
   .player { flex-direction: column; align-items: stretch; gap: 8px; }
   .player-controls { justify-content: flex-end; }
   .project-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
   .overlay { padding-top: 6vh; }
+}
+
+@media (max-width: 720px) and (max-height: 560px) {
+  #panel.preview-panel.preview-map-focused { height: 52vh; }
+}
+
+@media (max-width: 480px) {
+  /* Each changed column becomes a labeled Before/After block rather than
+     squeezing two long identifiers or types into a phone-width table. */
+  .preview-columns thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .preview-columns, .preview-columns tbody, .preview-columns tr, .preview-columns td { display: block; }
+  .preview-columns tr { margin-top: 6px; border: 1px solid var(--hairline); }
+  .preview-columns td { border: 0; }
+  .preview-columns td + td { border-top: 1px dashed var(--hairline); }
+  .preview-columns td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .preview-change .usage-row .btn { margin-left: 0; }
+  .preview-usage-how { white-space: normal; }
 }
