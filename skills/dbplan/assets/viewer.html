@@ -45,6 +45,7 @@
       <button type="button" id="btn-tour" class="tbtn" data-testid="tour-button">Start here</button>
       <button type="button" id="btn-journeys" class="tbtn" data-testid="journeys-button">Journeys</button>
       <button type="button" id="btn-health" class="tbtn" data-testid="health-button">Health<span id="health-count" class="count" hidden></span></button>
+      <button type="button" id="btn-preview" class="tbtn" data-testid="preview-button">Migration preview</button>
       <button type="button" id="btn-recent" class="tbtn" data-testid="recent-button" hidden>Recent work</button>
       <div id="mode-switch" class="segmented" data-testid="mode-switch" role="group" aria-label="Detail level">
         <button type="button" data-mode="simple" aria-pressed="true">Simple</button>
@@ -135,7 +136,7 @@
       <label class="check"><input type="checkbox" id="export-recent"> Include recent work</label>
       <label class="check"><input type="checkbox" id="export-health"> Include health findings</label>
       <p class="dialog-warn" id="export-health-warn" hidden>Health lists the weak spots of this database. Leave it off if you share the file widely.</p>
-      <p class="dialog-text small">Always removed: the project folder path, code file paths under Used by, and the Ask bar.</p>
+      <p class="dialog-text small">Always removed: the project folder path, code file paths under Used by, the Ask bar, and Migration preview. Draft SQL and preview results are never included.</p>
       <div class="dialog-actions">
         <button type="button" id="export-cancel" class="btn">Cancel</button>
         <button type="button" id="export-go" class="btn primary">Download</button>

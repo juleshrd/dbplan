@@ -37,6 +37,7 @@ tests/  tests/fixtures/  demo/ (Brewline sample project)  docs/
 |---|---|---|
 | `.gitignore` | build | `*` |
 | `.cache/schema.json` | scan | Schema (below) |
+| `.cache/preview-schema.json` | build | Schema captured by the same build as `plan.json`, used for migration preview |
 | `.cache/live.json` | live | Schema from the real database, `source: "live"` |
 | `.cache/previous.json` | build | schema of the previous build, for changes |
 | `notes.json` | the AI | names, descriptions, areas, journeys (below) |
@@ -183,4 +184,5 @@ Listens on `127.0.0.1` only, port 4388 or the next free one. Checks the Host hea
 - `GET /` the page
 - `GET /api/status` → `{ ask: true, engine: "claude" | "codex" | "vibe" | null, builtAt }`
 - `GET /api/events?token=…` server-sent events: `reload` when `index.html` changes
+- `POST /api/preview` `{ sql }` → `{ changes: [{ table, change, details }], warnings: [], partial: boolean }`. The JSON body is limited to 64 KiB. Preview reads `.cache/preview-schema.json` from the last build, never the independently updated `.cache/schema.json`. Responses have `Cache-Control: no-store`. Invalid JSON or a missing `sql` gives 400, an oversized body gives 413, and a missing preview runtime or build baseline gives 503.
 - `POST /api/ask` `{ question, history: [{ question, answer }] }` → server-sent events: `progress` `{ text }`, then `answer` `{ answer: "markdown", tables: [{ id, note }], steps: [{ table, note }] }`, or `error` `{ message }`

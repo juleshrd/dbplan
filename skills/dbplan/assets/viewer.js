@@ -7,7 +7,8 @@
 
 /* The page as served, before the app mutates anything. The export is built
    from this pristine copy, so every element the app looks up is still
-   there; only the ask bar, the tour offer and the token are removed. */
+   there; the ask bar, tour offer, Migration preview button and token are
+   removed. Draft SQL and preview results exist only in memory. */
 const pristineHTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -226,6 +227,7 @@ const state = {
   callouts: [],
   calloutBoxes: [],
   ask: { history: [], busy: false, tables: [], available: false, lastQuestion: '', ctrl: null },
+  preview: { sql: '', busy: false, ctrl: null, seq: 0, result: null, error: '' },
   search: { items: [], active: 0 },
   transform: { x: 0, y: 0, k: 1 },
   autoFit: true,
@@ -3193,6 +3195,7 @@ function renderPanel() {
   else if (p.kind === 'health') renderHealthPanel();
   else if (p.kind === 'recent') renderRecentPanel();
   else if (p.kind === 'journeys') renderJourneysPanel();
+  else if (p.kind === 'preview') renderPreviewPanel();
   else if (p.kind === 'file') renderFilePanel(p.id);
 }
 
@@ -3665,6 +3668,282 @@ function renderFilePanel(file) {
   sec.appendChild(list);
   body.appendChild(sec);
   panelEl.appendChild(body);
+}
+
+/* ---------------------------------------------------------------- migration preview */
+
+function openPreview() {
+  if (!exported) openPanel({ kind: 'preview' });
+}
+
+function previewText(value, fallback = '') {
+  return value == null ? fallback : String(value);
+}
+
+function previewDependencyLabel(kind) {
+  const value = previewText(kind, 'Dependency');
+  if (value === 'fk') return 'Foreign key';
+  if (value === 'view') return 'View';
+  if (value === 'function') return 'Function';
+  return humanize(value);
+}
+
+function renderPreviewPanel() {
+  panelEl.appendChild(panelHead('Migration preview', null,
+    'Check draft SQL against this map. Nothing is executed or saved.', null));
+  const body = el('div', 'panel-body');
+  if (!served || exported) {
+    const sec = section('Local server needed');
+    sec.appendChild(el('p', null, 'Migration preview needs the local server. Run node dbplan/serve.mjs in the project folder, then open the address it prints.'));
+    sec.appendChild(el('p', 'muted', 'This offline page cannot send SQL. No draft has been saved.'));
+    body.appendChild(sec);
+    panelEl.appendChild(body);
+    return;
+  }
+
+  const form = el('form', 'preview-form');
+  form.id = 'preview-form';
+  form.autocomplete = 'off';
+  form.addEventListener('submit', previewSubmit);
+  const labelEl = el('label', 'preview-label', 'Draft SQL');
+  labelEl.htmlFor = 'preview-sql';
+  form.appendChild(labelEl);
+  const input = el('textarea', 'preview-sql');
+  input.id = 'preview-sql';
+  input.name = 'sql';
+  input.rows = 8;
+  input.spellcheck = false;
+  input.autocomplete = 'off';
+  input.setAttribute('autocapitalize', 'off');
+  input.setAttribute('aria-describedby', 'preview-scope');
+  input.placeholder = 'ALTER TABLE orders ADD COLUMN refunded_at timestamptz;';
+  input.value = state.preview.sql;
+  input.addEventListener('input', () => {
+    state.preview.sql = input.value;
+    invalidatePreview();
+    renderPreviewStatus();
+  });
+  form.appendChild(input);
+  const scope = el('p', 'preview-scope', 'Recognized: ALTER TABLE ADD COLUMN, DROP COLUMN and RENAME COLUMN, and DROP TABLE. Other forms may be skipped. Structural preview only: SQL is never executed or saved, so the database can still reject the migration.');
+  scope.id = 'preview-scope';
+  form.appendChild(scope);
+  const actions = el('div', 'panel-actions');
+  const run = el('button', 'btn primary', 'Preview changes');
+  run.id = 'preview-run';
+  run.type = 'submit';
+  actions.appendChild(run);
+  const pending = el('span', 'preview-pending', 'Checking draft...');
+  pending.id = 'preview-pending';
+  pending.setAttribute('role', 'status');
+  pending.hidden = true;
+  actions.appendChild(pending);
+  form.appendChild(actions);
+  body.appendChild(form);
+  const results = el('div', 'preview-results');
+  results.id = 'preview-results';
+  results.setAttribute('role', 'region');
+  results.setAttribute('aria-label', 'Preview results');
+  body.appendChild(results);
+  panelEl.appendChild(body);
+  renderPreviewStatus();
+}
+
+/* Editing invalidates the old request as well as its visible result. The
+   sequence check in previewSubmit keeps an aborted response from winning. */
+function invalidatePreview() {
+  const p = state.preview;
+  if (p.ctrl) p.ctrl.abort();
+  p.seq += 1;
+  p.ctrl = null;
+  p.busy = false;
+  p.result = null;
+  p.error = '';
+}
+
+function renderPreviewStatus() {
+  const form = $('#preview-form');
+  if (!form) return;
+  const busy = state.preview.busy;
+  form.setAttribute('aria-busy', busy ? 'true' : 'false');
+  $('#preview-run').disabled = busy;
+  $('#preview-pending').hidden = !busy;
+  renderPreviewResults();
+}
+
+async function previewSubmit(e) {
+  if (e) e.preventDefault();
+  const input = $('#preview-sql');
+  if (input) state.preview.sql = input.value;
+  const sql = state.preview.sql.trim();
+  if (!sql) {
+    invalidatePreview();
+    state.preview.error = 'Paste draft SQL first.';
+    renderPreviewStatus();
+    if (input) input.focus();
+    return;
+  }
+  if (!served || exported) return;
+
+  const p = state.preview;
+  if (p.ctrl) p.ctrl.abort();
+  const seq = ++p.seq;
+  const ctrl = new AbortController();
+  p.ctrl = ctrl;
+  p.busy = true;
+  p.error = '';
+  p.result = null;
+  renderPreviewStatus();
+  try {
+    const res = await fetch('/api/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dbplan-token': token },
+      body: JSON.stringify({ sql }),
+      signal: ctrl.signal,
+    });
+    let data = null;
+    try { data = await res.json(); } catch (err) { data = null; }
+    if (seq !== p.seq) return;
+    const valid = data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.changes);
+    if (!res.ok || !valid) {
+      p.error = data && typeof data.message === 'string' && data.message
+        ? data.message : 'The preview could not be completed. Is the local server running and up to date?';
+    } else {
+      p.result = {
+        changes: data.changes,
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+        partial: data.partial === true,
+      };
+    }
+  } catch (err) {
+    if (seq !== p.seq || (err && err.name === 'AbortError')) return;
+    p.error = 'The preview could not be sent. Is the local server still running?';
+  } finally {
+    if (seq === p.seq) {
+      p.busy = false;
+      p.ctrl = null;
+      renderPreviewStatus();
+      if (p.result && state.panel && state.panel.kind === 'preview') {
+        const n = p.result.changes.length;
+        announce(n ? 'Preview ready: ' + n + (n === 1 ? ' change.' : ' changes.') : 'Preview ready: no changes recognized.');
+      }
+    }
+  }
+}
+
+function renderPreviewResults() {
+  const root = $('#preview-results');
+  if (!root) return;
+  clear(root);
+  const p = state.preview;
+  if (p.busy || (!p.result && !p.error)) return;
+  if (p.error) {
+    const error = el('div', 'preview-error', p.error);
+    error.setAttribute('role', 'alert');
+    root.appendChild(error);
+    return;
+  }
+  const result = p.result;
+  if (!result) return;
+  root.appendChild(el('p', 'preview-caveat',
+    'This is a structural preview, not migration validation. SQL is not executed, so the database can still reject the migration.'));
+  if (result.partial) {
+    const partial = el('div', 'dialog-warn preview-partial',
+      'Partial preview: not safe to treat as complete. Some SQL may have been skipped. Review the warnings and the draft yourself.');
+    partial.setAttribute('role', 'alert');
+    root.appendChild(partial);
+  }
+  if (result.warnings.length) {
+    const warnings = section('Line warnings');
+    for (const w of result.warnings) {
+      const row = el('div', 'preview-warning');
+      row.appendChild(el('span', 'preview-warning-line',
+        w && w.line != null ? 'Line ' + previewText(w.line) : 'Line unknown'));
+      row.appendChild(el('span', 'preview-warning-message',
+        previewText(w && w.message, 'No warning message was supplied.')));
+      warnings.appendChild(row);
+    }
+    root.appendChild(warnings);
+  }
+  const changes = section(result.changes.length
+    ? 'Changes (' + result.changes.length + ')' : 'Changes');
+  if (!result.changes.length) {
+    changes.appendChild(el('p', 'preview-empty', 'No changes were recognized in this draft.'));
+  } else {
+    for (const c of result.changes) changes.appendChild(previewChangeCard(c));
+  }
+  root.appendChild(changes);
+}
+
+function previewChangeCard(c) {
+  const change = c && typeof c.change === 'string' ? c.change : '';
+  const known = change === 'new' || change === 'changed' || change === 'removed';
+  const card = el('div', 'preview-change' + (known ? ' preview-' + change : ''));
+  const title = el('div', 'preview-change-title');
+  const tableId = c && typeof c.table === 'string' ? c.table : '';
+  const tableText = tableId || 'Unknown table';
+  if (tableId && byId.has(tableId)) {
+    const link = linkButton(tableText, () => selectTable(tableId));
+    link.setAttribute('aria-label', 'Show ' + tableText + ' on the map');
+    title.appendChild(link);
+  } else {
+    title.appendChild(el('span', 'preview-table', tableText));
+  }
+  const tone = change === 'new' ? 'green' : change === 'removed' ? 'high' : change === 'changed' ? 'medium' : 'plain';
+  title.appendChild(tag(known ? cap(change) : 'Change', tone));
+  card.appendChild(title);
+
+  const details = c && Array.isArray(c.details) ? c.details : [];
+  if (details.length) {
+    const evidence = el('div', 'preview-evidence');
+    evidence.appendChild(el('h4', null, 'Details'));
+    const list = el('ul', 'preview-details');
+    for (const d of details) list.appendChild(el('li', null, previewText(d)));
+    evidence.appendChild(list);
+    card.appendChild(evidence);
+  }
+
+  const dependencies = c && Array.isArray(c.dependencies) ? c.dependencies : [];
+  if (dependencies.length) {
+    const evidence = el('div', 'preview-evidence');
+    evidence.appendChild(el('h4', null, 'Dependency evidence'));
+    evidence.appendChild(el('p', 'preview-caveat',
+      'Existing table-level schema references in the current map. They do not prove that the exact changed column is referenced.'));
+    const list = el('ul', 'preview-evidence-list');
+    for (const d of dependencies) {
+      list.appendChild(el('li', null,
+        previewDependencyLabel(d && d.kind) + ': ' + previewText(d && d.name)));
+    }
+    evidence.appendChild(list);
+    card.appendChild(evidence);
+  }
+
+  const usage = c && Array.isArray(c.usage) ? c.usage : [];
+  const used = el('div', 'preview-evidence');
+  used.appendChild(el('h4', null, 'Table-level usage evidence'));
+  used.appendChild(el('p', 'preview-caveat',
+    'Current-map file matches for this table only. They do not identify exact column references.'));
+  if (!usage.length) {
+    used.appendChild(el('p', 'preview-caveat', 'No table-level usage is recorded for this table.'));
+  }
+  for (const u of usage) {
+    const row = el('div', 'usage-row');
+    const op = previewText(u && u.op, 'usage');
+    const opWrap = el('span', 'usage-op');
+    opWrap.appendChild(tag(op, op === 'delete' ? 'high' : op === 'write' ? 'medium' : 'plain'));
+    row.appendChild(opWrap);
+    const file = previewText(u && u.file, 'Unknown file');
+    const path = el('span', 'usage-path', file);
+    path.title = file;
+    row.appendChild(path);
+    if (u && u.line != null) row.appendChild(el('span', 'usage-line', ':' + previewText(u.line)));
+    if (u && typeof u.file === 'string' && u.file) {
+      const cp = smallButton('Copy', () => copyText(u.file, cp));
+      row.appendChild(cp);
+    }
+    used.appendChild(row);
+  }
+  card.appendChild(used);
+  return card;
 }
 
 /* ---------------------------------------------------------------- chrome: top bar, breadcrumb, view switch */
@@ -4295,7 +4574,7 @@ function buildExport() {
   if (tokenMeta2) tokenMeta2.remove();
   const planEl = doc.querySelector('#plan');
   if (planEl) planEl.textContent = JSON.stringify(p).replace(/</g, '\\u003c');
-  for (const sel of ['#ask-bar', '#tour-offer']) {
+  for (const sel of ['#ask-bar', '#tour-offer', '#btn-preview']) {
     const node = doc.querySelector(sel);
     if (node) node.remove();
   }
@@ -4334,7 +4613,7 @@ function renderHelp() {
     const d = new Date(meta.builtAt);
     if (!isNaN(d)) body.appendChild(el('p', null, 'Map built ' + d.toLocaleString() + '.'));
   }
-  body.appendChild(el('p', null, 'Everything on this page comes from one file. Nothing is sent anywhere unless you ask a question through the local server.'));
+  body.appendChild(el('p', null, 'Everything on this page comes from one file. Nothing is sent anywhere unless you ask a question or preview a draft through the local server. Preview SQL is never executed or saved.'));
   if (areas.length > 1) {
     body.appendChild(el('p', null, 'The overview is a floor plan: each room is an area, and the number on a line between two rooms counts the links between them. Click a table name in a room to open that area with the table selected.'));
   }
@@ -4402,6 +4681,7 @@ function buildMenu() {
   if (tour.length) menu.appendChild(item('Start here', startTour));
   if (journeys.length) menu.appendChild(item('Journeys', () => openPanel({ kind: 'journeys' })));
   menu.appendChild(item('Health', () => openPanel({ kind: 'health' })));
+  if (!exported) menu.appendChild(item('Migration preview', openPreview));
   if (((plan.recent && plan.recent.tasks) || []).length) menu.appendChild(item('Recent work', openRecent));
   menu.appendChild(el('div', 'menu-sep'));
   const seg = el('div', 'segmented');
@@ -4476,6 +4756,8 @@ const tourOfferClose = $('#tour-offer-close');
 if (tourOfferClose) tourOfferClose.addEventListener('click', () => hideTourOffer(true));
 $('#btn-journeys').addEventListener('click', () => openPanel({ kind: 'journeys' }));
 $('#btn-health').addEventListener('click', () => openPanel({ kind: 'health' }));
+const previewButton = $('#btn-preview');
+if (previewButton) previewButton.addEventListener('click', openPreview);
 $('#btn-recent').addEventListener('click', openRecent);
 $('#btn-export').addEventListener('click', openExport);
 $('#btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));

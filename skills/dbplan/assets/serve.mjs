@@ -23,10 +23,12 @@ const PLAN_PATH = path.join(HERE, 'plan.json');
 const PAGE_PATH = path.join(HERE, 'index.html');
 const CACHE_DIR = path.join(HERE, '.cache');
 const SERVER_FILE = path.join(CACHE_DIR, 'server.json');
+const PREVIEW_SCHEMA_PATH = path.join(CACHE_DIR, 'preview-schema.json');
 
 const DEFAULT_PORT = 4388;
 const PORT_SCAN = 100;
 const BODY_LIMIT = 64 * 1024;
+const PREVIEW_BODY_LIMIT = 64 * 1024;
 const QUESTION_LIMIT = 4000;
 const MAX_ASK_CONCURRENT = 3;
 const ASK_TIMEOUT_MS = Number(process.env.DBPLAN_ASK_TIMEOUT_MS) > 0
@@ -61,6 +63,30 @@ function loadPlan() {
     }
   } catch (e) { /* missing or broken: the page still works, Ask does not */ }
   return null;
+}
+
+// This baseline comes from the same build as plan.json. Never read the scan
+// cache here: a standalone scan can replace it without rebuilding the map.
+function loadPreviewSchema() {
+  try {
+    const schema = JSON.parse(fs.readFileSync(PREVIEW_SCHEMA_PATH, 'utf8'));
+    return schema && Array.isArray(schema.tables) ? schema : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// The preview engine is optional in older generated maps. Load it only when
+// the route is used, so a missing lib directory never prevents server startup.
+let previewModulePromise = null;
+async function loadPreviewModule() {
+  if (!previewModulePromise) previewModulePromise = import('./lib/preview.mjs');
+  try {
+    return await previewModulePromise;
+  } catch (e) {
+    previewModulePromise = null;
+    return null;
+  }
 }
 
 function labelOf(t) {
@@ -887,6 +913,61 @@ export function createServer(opts) {
     for (const res of eventClients) sseSend(res, 'reload', {});
   }
 
+  async function handlePreview(req, res) {
+    noteActivity();
+    let body;
+    try {
+      body = await readBody(req, PREVIEW_BODY_LIMIT);
+    } catch (e) {
+      const tooBig = e && e.code === 'TOOBIG';
+      return sendJson(res, tooBig ? 413 : 400, {
+        message: tooBig ? 'The migration SQL is too big to preview.' : 'The migration SQL could not be read.',
+      });
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(body);
+    } catch (e) {
+      return sendJson(res, 400, { message: 'The migration SQL could not be read as JSON.' });
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        typeof parsed.sql !== 'string' || !parsed.sql.trim()) {
+      return sendJson(res, 400, { message: 'Send a JSON object with migration SQL in the sql field.' });
+    }
+
+    const preview = await loadPreviewModule();
+    if (!preview || typeof preview.previewMigration !== 'function') {
+      return sendJson(res, 503, {
+        message: 'Migration preview is unavailable on this server. Rebuild the map with the current dbplan skill.',
+      });
+    }
+    // Read a fresh copy of the build baseline for every draft. The engine
+    // works in memory; neither the draft nor its schema is written back.
+    const schema = loadPreviewSchema();
+    if (!schema) {
+      return sendJson(res, 503, {
+        message: 'Migration preview is unavailable until the map is built.',
+      });
+    }
+
+    let result;
+    try {
+      result = await preview.previewMigration(schema, parsed.sql);
+    } catch (e) {
+      // Parser and engine errors can contain the draft. Never send them back.
+      return sendJson(res, 500, { message: 'The migration could not be previewed.' });
+    }
+    if (!result || typeof result !== 'object') {
+      return sendJson(res, 500, { message: 'The migration could not be previewed.' });
+    }
+    return sendJson(res, 200, {
+      changes: Array.isArray(result.changes) ? result.changes : [],
+      warnings: Array.isArray(result.warnings) ? result.warnings : [],
+      partial: result.partial === true,
+    });
+  }
+
   async function handleAsk(req, res) {
     noteActivity();
     const fail = (message) => {
@@ -1105,23 +1186,23 @@ export function createServer(opts) {
       sendText(res, 400, 'Bad request.');
       return;
     }
+    const pathname = url.pathname;
+    const refuse = (message) => pathname === '/api/preview'
+      ? sendJson(res, 403, { message })
+      : sendText(res, 403, message);
     if (!hostOk(req)) {
-      sendText(res, 403, 'Refused: the Host header must be 127.0.0.1 or localhost with this port.');
-      return;
+      return refuse('Refused: the Host header must be 127.0.0.1 or localhost with this port.');
     }
     if (!originOk(req)) {
-      sendText(res, 403, 'Refused: the Origin header is not this server.');
-      return;
+      return refuse('Refused: the Origin header is not this server.');
     }
-    const pathname = url.pathname;
     if (req.method === 'GET' && pathname === '/') return servePage(req, res);
     if (req.method === 'GET' && pathname === '/api/ping') {
       return sendJson(res, 200, { app: 'dbplan', root: ROOT });
     }
     if (pathname.startsWith('/api/')) {
       if (!tokenOk(req, url)) {
-        sendText(res, 403, 'Refused: missing or wrong token.');
-        return;
+        return refuse('Refused: missing or wrong token.');
       }
       if (req.method === 'GET' && pathname === '/api/status') {
         return sendJson(res, 200, {
@@ -1131,6 +1212,7 @@ export function createServer(opts) {
         });
       }
       if (req.method === 'GET' && pathname === '/api/events') return serveEvents(req, res, url);
+      if (req.method === 'POST' && pathname === '/api/preview') return handlePreview(req, res);
       if (req.method === 'POST' && pathname === '/api/ask') return handleAsk(req, res);
       sendText(res, 404, 'Not found.');
       return;

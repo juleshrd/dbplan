@@ -14,6 +14,7 @@ The map draws each table as a card, and cards are joined by lines that show whic
 | zoom | scroll with **Control** held, or **+** / **−**, or the zoom buttons bottom-left |
 | fit everything on screen | **0** or **Fit** (bottom left) |
 | search for anything | **/** or **Ctrl/⌘ K** opens search; type a name, column or file |
+| preview a draft migration | **Migration preview** in the header, or in the menu on narrow screens |
 | close a menu, stop a tour, clear a selection | **Esc** |
 
 Below a zoom of about 0.5 the cards collapse to names only, keeping the overview legible at a distance.
@@ -76,6 +77,17 @@ Opens the journeys panel: guided walkthroughs of the database's main paths, like
 ### Health
 A count of important findings, and a plain-language list of what the checks found. Each finding has **Show on map**, **Copy fix request**, and **Not a problem**. Under the list, **What was checked** records what each check examined, or why it stayed silent (wrong dialect, not a Supabase project, no code scanned). A check with nothing to examine cannot find anything, so a short findings list is not proof of health. See [Health checks](health-checks.md) for what every check looks for.
 
+### Migration preview
+Opens a keyboard-accessible side panel for checking draft SQL against the current map. Paste SQL into **Draft SQL** and choose **Preview changes**. The heading receives focus when the panel opens; **Tab** moves through the editor, button, result links and **Close**, and **Esc** closes the panel.
+
+The preview sends `{ "sql": "..." }` only to the map's local server. It never executes the SQL or saves the draft. The draft stays in memory while the page is open, is cleared when the page reloads, and is not included in an export.
+
+This is a structural preview, not migration validation. SQL is not executed, so the database can still reject the migration even when the preview result is normal. A normal result is not a guarantee that the migration will succeed.
+
+Only **ALTER TABLE ADD COLUMN**, **ALTER TABLE DROP COLUMN**, **ALTER TABLE RENAME COLUMN**, and **DROP TABLE** are recognized. Other forms may be skipped. Results show new, changed and removed tables with their details, dependency evidence, and file usage. Dependency evidence lists existing table-level schema references in the current map, labeled **View**, **Foreign key** and **Function**. It does not prove that the exact changed column is referenced. Usage is also table-level evidence from the current map, not proof of exact column references. Names of tables already on the map link back to their cards; details for new and removed tables stay visible in the preview.
+
+Warnings identify their SQL line. An empty result says that no changes were recognized. A **partial** result is explicitly marked as not safe to treat as complete, because some SQL may have been skipped. Server and connection errors appear in the panel. The tool needs the local server and is removed from offline HTML exports.
+
 ### Recent work
 Shows up after your AI changed something: the changed tables together on one board, each with the request, a summary of the work, and a per-table note. Elsewhere, changed tables get a green outline and a **Changed** or **New** label.
 
@@ -87,7 +99,7 @@ Produces a single HTML file you can hand to anyone (teammate, client, anyone wit
 - **Recent work**, off by default;
 - **Health findings**, off by default; the health list names the database's weak spots, so share it only with people you trust.
 
-Stripped always: the project folder path, code file paths under Used by, and the Ask bar. The title gains an **Exported** label with the date.
+Stripped always: the project folder path, code file paths under Used by, the Ask bar, and Migration preview. Draft SQL and preview results are never included. The title gains an **Exported** label with the date.
 
 ### Theme
 Switches between the light **paper** theme and the dark **blueprint** theme. The browser remembers the choice, and follows your system preference the first time.
@@ -96,7 +108,7 @@ Switches between the light **paper** theme and the dark **blueprint** theme. The
 Opens the About dialog: the project name, table and area counts, when the map was built, the keyboard shortcuts, and the marker legend.
 
 ### Menu (narrow screens)
-On narrow screens the header buttons collapse into a menu button. It holds the same actions: Search, Start here, Journeys, Health, Recent work, the Simple/Developer switch, Export, Switch theme and Help.
+On narrow screens the header buttons collapse into a menu button. It holds the same actions: Search, Start here, Journeys, Health, Migration preview, Recent work, the Simple/Developer switch, Export, Switch theme and Help.
 
 ## Asking questions
 
