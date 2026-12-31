@@ -6,7 +6,7 @@ import { basename } from 'node:path';
 import { findTable, findColumn, sameName } from './model.mjs';
 import { isBookkeepingTable, normalizeType } from './drift.mjs';
 
-export const DBPLAN_VERSION = '0.1.0';
+export const DBPLAN_VERSION = '0.2.0';
 
 // ---------------------------------------------------------------------------
 // small text helpers

@@ -9,7 +9,7 @@ Claude Code and Codex plugins execute code on your machine, so the question dese
 - **No MCP servers.** None, so nothing starts a server that pulls its latest version via `npx`.
 - **Nothing from npm, ever.** Dependencies and install scripts: none. The `package.json` here only runs the tests.
 - **Nothing downloaded, no internet code executed.** `eval` and `new Function` are absent; nothing loads from a computed path at run time; no encoded payloads hide in the code.
-- **Your code is never modified.** Only the `dbplan/` folder is written. See [Project files](project-files.md).
+- **Your code is never modified.** Map commands write only the `dbplan/` folder. The migration report keeps bounded snapshots in memory and writes no temporary source copies. See [Project files](project-files.md) and [Migration report](migration-report.md).
 
 ## Everything it does
 
@@ -27,7 +27,7 @@ Asking on the map spawns your AI tool; it reaches its provider as usual, on your
 
 | Program | When | Why |
 |---|---|---|
-| `git` | scan, recent, status | Read-only: which files are tracked (`ls-files`), what changed (`status`, `log`), the current commit (`rev-parse`) |
+| `git` | scan, recent, status, migration report | Read-only: tracked files (`ls-files`), changes (`status`, `log`, `diff`), commits and trees (`rev-parse`, `ls-tree`), and snapshot blobs (`cat-file`) |
 | `psql` | reading a live Postgres database (opt-in) | Reading structure, in a read-only session |
 | `mysql` or `mariadb` | reading a live MySQL database (opt-in) | Reading structure, in a read-only transaction |
 | `sqlite3` | reading a live SQLite database (opt-in) | Reading the file's schema, read-only. Falls back to Node's built-in `node:sqlite` when `sqlite3` is not installed |

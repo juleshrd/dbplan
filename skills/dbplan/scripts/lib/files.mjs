@@ -10,6 +10,14 @@ import { parsePrisma, prismaModelNames, prismaRelationMap } from './prisma.mjs';
 import { parseDrizzle, drizzleTableNames } from './drizzle.mjs';
 import { drizzleRelationMap } from './usage.mjs';
 
+function readProjectText(root, file, readText) {
+  const text = typeof readText === 'function'
+    ? readText(file)
+    : readFileSync(join(root, file), 'utf-8');
+  if (typeof text !== 'string') throw new Error('File did not return text.');
+  return text;
+}
+
 // ---------------------------------------------------------------------------
 // listFiles: walk the project, skip node_modules, dist, .git, etc.
 // ---------------------------------------------------------------------------
@@ -93,7 +101,8 @@ export function upPart(text) {
 // findSources: classify files into SQL, Prisma, Drizzle sources
 // ---------------------------------------------------------------------------
 
-export function findSources(root, files) {
+export function findSources(root, files, options = {}) {
+  const readText = typeof options === 'function' ? options : options && options.readText;
   const notes = [];
   const sql = [];
   const prisma = [];
@@ -168,7 +177,7 @@ export function findSources(root, files) {
     if (drizzleJournal) {
       // Order by journal
       try {
-        const journalText = readFileSync(join(root, drizzleJournal), 'utf-8');
+        const journalText = readProjectText(root, drizzleJournal, readText);
         const journal = JSON.parse(journalText);
         if (journal.entries && Array.isArray(journal.entries)) {
           const ordered = [];
@@ -236,7 +245,7 @@ export function findSources(root, files) {
     if (!/\.sql$/.test(f)) return false;
     if (sqlFiles.includes(f) || golangUp.includes(f)) return false;
     try {
-      const text = readFileSync(join(root, f), 'utf-8');
+      const text = readProjectText(root, f, readText);
       return /--\s*migrate:up\b/i.test(text) || /--\s*\+goose\s+Up\b/i.test(text);
     } catch {
       return false;
@@ -330,7 +339,7 @@ export function findSources(root, files) {
       continue;
     }
     try {
-      const text = readFileSync(join(root, f), 'utf-8');
+      const text = readProjectText(root, f, readText);
       if (text.includes('drizzle-orm/') && (
         text.includes('pgTable') || text.includes('mysqlTable') || text.includes('sqliteTable') ||
         text.includes('pgSchema') || text.includes('pgEnum') || text.includes('mysqlEnum')
@@ -370,11 +379,11 @@ function parseFlywayVersion(path) {
 // ---------------------------------------------------------------------------
 
 export function readSchema(root, options = {}) {
-  const { source } = options;
+  const { source, readText } = options;
   const notes = [];
 
-  const files = listFiles(root);
-  const sources = findSources(root, files);
+  const files = Array.isArray(options.files) ? [...options.files] : listFiles(root);
+  const sources = findSources(root, files, readText);
   notes.push(...sources.notes);
 
   // If --source is given, filter to that path
@@ -396,7 +405,7 @@ export function readSchema(root, options = {}) {
   const prismaFiles = [];
   for (const p of activeSources.prisma) {
     try {
-      const text = readFileSync(join(root, p.file), 'utf-8');
+      const text = readProjectText(root, p.file, readText);
       prismaFiles.push({ file: p.file, text });
     } catch {
       notes.push(`Could not read ${p.file}`);
@@ -406,7 +415,7 @@ export function readSchema(root, options = {}) {
   const drizzleFiles = [];
   for (const d of activeSources.drizzle) {
     try {
-      const text = readFileSync(join(root, d.file), 'utf-8');
+      const text = readProjectText(root, d.file, readText);
       drizzleFiles.push({ file: d.file, text });
     } catch {
       notes.push(`Could not read ${d.file}`);
@@ -416,7 +425,7 @@ export function readSchema(root, options = {}) {
   const sqlFiles = [];
   for (const s of activeSources.sql) {
     try {
-      let text = readFileSync(join(root, s.file), 'utf-8');
+      let text = readProjectText(root, s.file, readText);
       // Apply upPart for dbmate/goose files
       if (/--\s*migrate:up\b/i.test(text) || /--\s*\+goose\s+Up\b/i.test(text)) {
         text = upPart(text);
@@ -476,7 +485,7 @@ export function readSchema(root, options = {}) {
     let best = null;
     let bestCount = -1;
     for (const group of dbGroups) {
-      const count = countTablesInGroup(root, group);
+      const count = countTablesInGroup(root, group, readText);
       if (count > bestCount) {
         bestCount = count;
         best = group;
@@ -500,11 +509,11 @@ export function readSchema(root, options = {}) {
 // are recorded in schema.sources).
 // ---------------------------------------------------------------------------
 
-function readTexts(root, paths) {
+function readTexts(root, paths, readText) {
   const out = [];
   for (const p of paths) {
     try {
-      out.push({ file: p, text: readFileSync(join(root, p), 'utf-8') });
+      out.push({ file: p, text: readProjectText(root, p, readText) });
     } catch {
       // Skip unreadable files
     }
@@ -512,7 +521,8 @@ function readTexts(root, paths) {
   return out;
 }
 
-export function ormUsageMaps(root, schema) {
+export function ormUsageMaps(root, schema, options = {}) {
+  const readText = typeof options === 'function' ? options : options && options.readText;
   const maps = {};
   const prismaPaths = [];
   const drizzlePaths = [];
@@ -521,14 +531,14 @@ export function ormUsageMaps(root, schema) {
     else if (s.kind === 'drizzle') drizzlePaths.push(s.file);
   }
   if (prismaPaths.length) {
-    const files = readTexts(root, prismaPaths);
+    const files = readTexts(root, prismaPaths, readText);
     if (files.length) {
       maps.prismaModels = prismaModelNames(files);
       maps.prismaRelations = prismaRelationMap(files);
     }
   }
   if (drizzlePaths.length) {
-    const files = readTexts(root, drizzlePaths);
+    const files = readTexts(root, drizzlePaths, readText);
     if (files.length) {
       maps.drizzleTables = drizzleTableNames(files);
       maps.drizzleRelations = drizzleRelationMap(files, maps.drizzleTables);
@@ -563,12 +573,12 @@ function detectDatabaseGroups(sources) {
   return [...groups.values()];
 }
 
-function countTablesInGroup(root, group) {
+function countTablesInGroup(root, group, readText) {
   // Rough count: count CREATE TABLE in SQL, model in prisma, pgTable in drizzle
   let count = 0;
   for (const s of group.sources) {
     try {
-      const text = readFileSync(join(root, s.file), 'utf-8');
+      const text = readProjectText(root, s.file, readText);
       if (s.kind === 'sql') {
         const matches = text.match(/create\s+table/gi);
         if (matches) count += matches.length;

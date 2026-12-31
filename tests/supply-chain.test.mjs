@@ -84,6 +84,7 @@ function rel(root, path) {
 const ALLOWED_PROGRAMS = new Map([
   ['skills/dbplan/scripts/lib/files.mjs', ['git']],
   ['skills/dbplan/scripts/lib/changes.mjs', ['git']],
+  ['skills/dbplan/scripts/lib/report.mjs', ['git']],
   ['skills/dbplan/scripts/lib/live.mjs', ['psql', 'mysql', 'mariadb', 'sqlite3']],
   ['skills/dbplan/scripts/open.mjs', ['open', 'cmd', 'xdg-open']],
   ['skills/dbplan/assets/serve.mjs', ['taskkill']],

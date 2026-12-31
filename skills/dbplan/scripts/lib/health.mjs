@@ -82,6 +82,19 @@ function isRealTable(t) {
   return t && !t.external && t.kind === 'table' && !isBookkeepingTable(t.id ?? t.name);
 }
 
+function hasRlsUnknown(t, field) {
+  return !!(t.rls && Array.isArray(t.rls.unknown) &&
+    t.rls.unknown.some((u) => u && (!field || u.field === field)));
+}
+
+// A known true flag is enough only when dynamic SQL did not leave that same
+// flag uncertain. This keeps field-specific uncertainty from hiding other facts.
+function rlsOnCertain(t) {
+  if (!t.rls) return false;
+  return !!((t.rls.enabled && !hasRlsUnknown(t, 'enabled')) ||
+    (t.rls.forced && !hasRlsUnknown(t, 'forced')));
+}
+
 // Tables an auth library's adapter (Auth.js / better-auth and friends) owns:
 // user, account, session, verificationToken, jwks, passkey, oauth… . When the
 // code imports such a library these tables are used by the adapter even when
@@ -264,6 +277,7 @@ function checkRlsOff(schema) {
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
     if (String(t.schema ?? '').toLowerCase() !== 'public') continue;
+    if (hasRlsUnknown(t)) continue;
     if (t.rls && (t.rls.enabled || t.rls.forced)) continue;
     const name = humanName(t.name);
     out.push(
@@ -476,7 +490,7 @@ function checkRlsNoPolicy(schema) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
-    if (!t.rls || (!t.rls.enabled && !t.rls.forced)) continue;
+    if (!rlsOnCertain(t)) continue;
     if ((t.policies || []).length > 0) continue;
     const name = humanName(t.name);
     out.push(
@@ -600,7 +614,7 @@ function checkDefinerView(schema) {
     const rlsTables = [];
     for (const d of t.dependsOn || []) {
       const dt = findTable(schema, d);
-      if (dt && isRealTable(dt) && dt.rls && (dt.rls.enabled || dt.rls.forced)) {
+      if (dt && isRealTable(dt) && rlsOnCertain(dt)) {
         if (!rlsTables.some((x) => idEq(x, dt.id))) rlsTables.push(dt.id);
       }
     }

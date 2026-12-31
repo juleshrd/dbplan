@@ -96,28 +96,29 @@ export function detectCodeHints(codeFiles) {
 
 // Reads schema + usage and finalizes. Does not write anything.
 export function scanSchema(root, options = {}) {
-  const schema = readSchema(root, { source: options.source });
-  const files = listFiles(root);
+  const files = Array.isArray(options.files) ? [...options.files] : listFiles(root);
+  const { readText } = options;
+  const schema = readSchema(root, { source: options.source, files, readText });
   const codeFiles = [];
   for (const f of files) {
     if (!CODE_EXT.has(extname(f).toLowerCase())) continue;
-    let st;
-    try {
-      st = statSync(join(root, f));
-    } catch {
-      continue;
-    }
-    if (!st.isFile() || st.size > MAX_FILE_SIZE) continue;
     let text;
     try {
-      text = readFileSync(join(root, f), 'utf-8');
+      if (typeof readText === 'function') {
+        text = readText(f);
+        if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_FILE_SIZE) continue;
+      } else {
+        const st = statSync(join(root, f));
+        if (!st.isFile() || st.size > MAX_FILE_SIZE) continue;
+        text = readFileSync(join(root, f), 'utf-8');
+      }
     } catch {
       continue;
     }
     codeFiles.push({ file: f, text });
   }
   schema.codeHints = detectCodeHints(codeFiles);
-  schema.usage = findUsage(schema, codeFiles, ormUsageMaps(root, schema));
+  schema.usage = findUsage(schema, codeFiles, ormUsageMaps(root, schema, readText));
   finalize(schema);
   return { schema, codeFiles: codeFiles.length };
 }

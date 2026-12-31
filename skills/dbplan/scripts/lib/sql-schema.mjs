@@ -2888,16 +2888,192 @@ function classifyDoChunk(tokens) {
   return { kind: 'ignore' };
 }
 
+// A FOREACH header with an ARRAY of string literals. values is null when
+// the array expression is dynamic, so an outer literal loop is never reused.
+function readForeachLoop(tokens) {
+  let at = -1;
+  let depth = 0;
+  for (let k = 0; k < tokens.length; k++) {
+    if (isPunct(tokens[k], '(') || isPunct(tokens[k], '[')) depth++;
+    else if (isPunct(tokens[k], ')') || isPunct(tokens[k], ']')) depth--;
+    else if (depth === 0 && isWord(tokens[k], 'foreach')) { at = k; break; }
+  }
+  if (at < 0) return null;
+  let k = at + 1;
+  const variable = isNameToken(tokens[k]) ? tokens[k++].value : null;
+  const dynamic = { variable, values: null };
+  if (!isWord(tokens[k++], 'in') || !isWord(tokens[k++], 'array')) return dynamic;
+  if (!isWord(tokens[k], 'array') || !isPunct(tokens[k + 1], '[')) return dynamic;
+  k += 2;
+  const start = k;
+  depth = 1;
+  while (k < tokens.length && depth > 0) {
+    if (isPunct(tokens[k], '[')) depth++;
+    else if (isPunct(tokens[k], ']')) depth--;
+    if (depth > 0) k++;
+  }
+  if (depth !== 0) return dynamic;
+  const parts = splitTopLevel(tokens.slice(start, k), ',');
+  const values = [];
+  for (const part of parts) {
+    if (part.length !== 1 || part[0].type !== 'string') return dynamic;
+    values.push(part[0].value);
+  }
+  return { variable, values };
+}
+
+function isEndLoop(tokens) {
+  return tokens.some((t, k) => isWord(t, 'end') && isWord(tokens[k + 1], 'loop'));
+}
+
+function readFormatCall(tokens) {
+  const ident = readIdentAt(tokens, 0);
+  if (!ident || ident.ref.name.toLowerCase() !== 'format' || !isPunct(tokens[ident.next], '(')) return null;
+  const open = ident.next;
+  let depth = 1;
+  let k = open + 1;
+  while (k < tokens.length && depth > 0) {
+    if (isPunct(tokens[k], '(')) depth++;
+    else if (isPunct(tokens[k], ')')) depth--;
+    if (depth > 0) k++;
+  }
+  if (depth !== 0) return null;
+  const parts = splitTopLevel(tokens.slice(open + 1, k), ',');
+  if (!parts.length || parts[0].length !== 1 || parts[0][0].type !== 'string') return null;
+  return { text: parts[0][0].value, args: parts.slice(1) };
+}
+
+// Larger literal loops stay dynamic instead of creating unbounded SQL candidates.
+const MAX_FORMAT_CANDIDATES = 100;
+
+// Render the small, safe subset of format() needed for identifiers. The
+// resolver returns one rendering per literal loop value, or null when dynamic.
+// Corresponding loop values stay paired; a single literal rendering is reused.
+function renderFormat(call, resolve) {
+  let outputs = [''];
+  let argIndex = 0;
+  for (let k = 0; k < call.text.length; k++) {
+    if (call.text[k] !== '%') {
+      outputs = outputs.map((s) => s + call.text[k]);
+      continue;
+    }
+    const conversion = call.text[++k];
+    if (conversion === '%') {
+      outputs = outputs.map((s) => s + '%');
+      continue;
+    }
+    if (conversion !== 'I' && conversion !== 's') return null;
+    const arg = call.args[argIndex++];
+    if (!arg) return null;
+    const rendered = resolve(arg, conversion);
+    if (!rendered) return null;
+    if (!rendered.length) return [];
+    const count = Math.max(outputs.length, rendered.length);
+    if (outputs.length !== 1 && rendered.length !== 1 && outputs.length !== rendered.length) return null;
+    const next = [];
+    for (let i = 0; i < count; i++) {
+      const prefix = outputs.length === 1 ? outputs[0] : outputs[i];
+      const value = rendered.length === 1 ? rendered[0] : rendered[i];
+      next.push(prefix + value);
+    }
+    outputs = next;
+  }
+  return outputs;
+}
+
+function formatValue(value, conversion, probe = false) {
+  const s = probe ? 'dbplan_probe' : String(value);
+  if (conversion === 'I') return '"' + s.replace(/"/g, '""') + '"';
+  return probe || /^[A-Za-z_][A-Za-z0-9_$]*$/.test(s) ? s : null;
+}
+
+// Recognize only a complete ALTER TABLE action for RLS. Other formatted DDL
+// keeps the existing warning path and never marks RLS as uncertain.
+function formattedRlsAction(sql) {
+  const statements = splitStatements(sql, 'postgres');
+  if (statements.length !== 1) return null;
+  const tokens = statements[0].tokens;
+  if (!isWord(tokens[0], 'alter') || !isWord(tokens[1], 'table')) return null;
+  let k = 2;
+  if (isWord(tokens[k], 'if') && isWord(tokens[k + 1], 'exists')) k += 2;
+  if (isWord(tokens[k], 'only')) k++;
+  const ident = readIdentAt(tokens, k);
+  if (!ident) return null;
+  const action = tokens.slice(ident.next);
+  if (action.length === 4 && (isWord(action[0], 'enable') || isWord(action[0], 'disable')) &&
+      isWord(action[1], 'row') && isWord(action[2], 'level') && isWord(action[3], 'security')) {
+    return { field: 'enabled' };
+  }
+  if (action.length === 4 && isWord(action[0], 'force') && isWord(action[1], 'row') &&
+      isWord(action[2], 'level') && isWord(action[3], 'security')) {
+    return { field: 'forced' };
+  }
+  if (action.length === 5 && isWord(action[0], 'no') && isWord(action[1], 'force') &&
+      isWord(action[2], 'row') && isWord(action[3], 'level') && isWord(action[4], 'security')) {
+    return { field: 'forced' };
+  }
+  return null;
+}
+
+function markRlsUnknown(schema, file, line, field) {
+  for (const table of schema.tables || []) {
+    if (table.kind !== 'table') continue;
+    table.rls = table.rls || { enabled: false, forced: false };
+    const unknown = Array.isArray(table.rls.unknown) ? table.rls.unknown : [];
+    const entry = { file: file ?? null, line: line ?? null, field };
+    if (!unknown.some((u) => u.file === entry.file && u.line === entry.line && u.field === field)) {
+      unknown.push(entry);
+    }
+    table.rls.unknown = unknown;
+  }
+}
+
+// Returns null for unrelated SQL, or whether the RLS scope stayed dynamic.
+function applyFormattedRls(schema, call, loop, file, line, dialect) {
+  const probe = renderFormat(call, (arg, conversion) => [formatValue('', conversion, true)]);
+  const action = probe && probe.length === 1 ? formattedRlsAction(probe[0]) : null;
+  if (!action) return null;
+  const rendered = renderFormat(call, (arg, conversion) => {
+    if (arg.length === 1 && arg[0].type === 'string') {
+      const value = formatValue(arg[0].value, conversion);
+      return value === null ? null : [value];
+    }
+    if (loop && loop.variable && Array.isArray(loop.values) && arg.length === 1 &&
+        isNameToken(arg[0]) && sameName(arg[0].value, loop.variable)) {
+      if (loop.values.length > MAX_FORMAT_CANDIDATES) return null;
+      const values = [];
+      for (const item of loop.values) {
+        const value = formatValue(item, conversion);
+        if (value === null) return null;
+        values.push(value);
+      }
+      return values;
+    }
+    return null;
+  });
+  if (!rendered) {
+    markRlsUnknown(schema, file, line, action.field);
+    return { dynamic: true };
+  }
+  for (const sql of rendered) applyDoBody(schema, sql, file, dialect, line - 1);
+  return { dynamic: false };
+}
+
 // Applies the DDL inside a DO body. Control flow, assignments, RAISE and
 // other non-DDL statements are silent; only EXECUTE with a built string
-// warns, because what it runs cannot be read.
-function applyDoBody(schema, body, file, dialect) {
+// warns, because what it runs cannot be read. lineOffset locates body tokens
+// in the outer file, including through nested literal EXECUTE strings.
+function applyDoBody(schema, body, file, dialect, lineOffset = 0) {
+  let loop = null;
   for (const s of splitStatements(body, dialect)) {
+    if (isEndLoop(s.tokens)) loop = null;
+    const header = readForeachLoop(s.tokens);
+    if (header) loop = header;
     const decision = classifyDoChunk(s.tokens);
     if (decision.kind === 'ddl') {
       const toks = s.tokens.slice(decision.start);
       if (!toks.length) continue;
-      const sub = { text: s.text, tokens: toks, line: toks[0].line };
+      const sub = { text: s.text, tokens: toks, line: toks[0].line + lineOffset };
       try {
         applyStatement(schema, sub, file, dialect);
       } catch (e) {
@@ -2906,6 +3082,7 @@ function applyDoBody(schema, body, file, dialect) {
       continue;
     }
     if (decision.kind === 'execute') {
+      const executeLine = s.tokens[decision.at].line + lineOffset;
       const rest = s.tokens.slice(decision.at + 1);
       const literal =
         rest.length === 1 && rest[0].type === 'string'
@@ -2913,9 +3090,14 @@ function applyDoBody(schema, body, file, dialect) {
           : rest.length > 1 && rest[0].type === 'string' && isWord(rest[1], 'using')
             ? rest[0]
             : null;
-      if (literal) applyDoBody(schema, literal.value, file, dialect);
-      else {
-        warn(schema, file, s.tokens[decision.at].line, 'DO block builds SQL with EXECUTE; the statement could not be read');
+      if (literal) {
+        applyDoBody(schema, literal.value, file, dialect, literal.line + lineOffset - 1);
+        continue;
+      }
+      const call = dialect === 'postgres' ? readFormatCall(rest) : null;
+      const formatted = call ? applyFormattedRls(schema, call, loop, file, executeLine, dialect) : null;
+      if (!formatted || formatted.dynamic) {
+        warn(schema, file, executeLine, 'DO block builds SQL with EXECUTE; the statement could not be read');
       }
     }
   }
@@ -2924,16 +3106,18 @@ function applyDoBody(schema, body, file, dialect) {
 function doBlock(schema, st, cur, file, dialect) {
   cur.next(); // do
   let body = null;
+  let bodyLine = null;
   while (!cur.eof()) {
     const t = cur.peek();
     if (t.type === 'string') {
       body = t.value;
+      bodyLine = t.line;
       break;
     }
     cur.next();
   }
   if (body === null) return;
-  applyDoBody(schema, body, file, dialect);
+  applyDoBody(schema, body, file, dialect, (bodyLine ?? st.line) - 1);
 }
 
 // ---------------------------------------------------------------------------

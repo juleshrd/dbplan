@@ -2,7 +2,7 @@
 // regular suites missed. Run with: node --test tests/sql-regressions.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptySchema, finalize, findTable } from '../skills/dbplan/scripts/lib/model.mjs';
+import { emptySchema, finalize, findTable, mergeSchemas } from '../skills/dbplan/scripts/lib/model.mjs';
 import { applySql } from '../skills/dbplan/scripts/lib/sql-schema.mjs';
 
 function pg(sql, file = 'm.sql') {
@@ -265,6 +265,120 @@ END $$;
   assert.deepEqual(t.columns.map((c) => c.name), ['id', 'z']);
   assert.equal(schema.warnings.length, 1);
   assert.match(schema.warnings[0].message, /execute|dynamic/i);
+});
+
+test('review 6: FOREACH over a literal array applies formatted ENABLE RLS to each table', () => {
+  const schema = pg(`
+CREATE TABLE users (id int PRIMARY KEY);
+CREATE TABLE orders (id int PRIMARY KEY);
+CREATE TABLE audit_log (id int PRIMARY KEY);
+DO $do$
+DECLARE
+  table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY['users', 'orders'] LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);
+  END LOOP;
+END
+$do$;
+`);
+  assert.equal(findTable(schema, 'users').rls.enabled, true);
+  assert.equal(findTable(schema, 'orders').rls.enabled, true);
+  assert.equal(findTable(schema, 'audit_log').rls.enabled, false);
+  assert.equal(findTable(schema, 'users').rls.unknown, undefined);
+  assert.deepEqual(schema.warnings, []);
+});
+
+test('review 6: dynamic RLS marks every candidate with its real source line and survives merge', () => {
+  const schema = pg(`CREATE TABLE users (id int PRIMARY KEY);
+CREATE TABLE orders (id int PRIMARY KEY);
+DO $do$
+DECLARE
+  table_name text;
+  table_names text[];
+BEGIN
+  FOREACH table_name IN ARRAY table_names LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);
+  END LOOP;
+END
+$do$;`, 'dynamic_rls.sql');
+  const unknown = [{ file: 'dynamic_rls.sql', line: 9, field: 'enabled' }];
+  assert.deepEqual(findTable(schema, 'users').rls.unknown, unknown);
+  assert.deepEqual(findTable(schema, 'orders').rls.unknown, unknown);
+  assert.equal(findTable(schema, 'users').rls.enabled, false);
+  assert.deepEqual(schema.warnings, [{
+    file: 'dynamic_rls.sql',
+    line: 9,
+    message: 'DO block builds SQL with EXECUTE; the statement could not be read',
+  }]);
+
+  const primary = pg('CREATE TABLE users (id int PRIMARY KEY);', 'primary.sql');
+  mergeSchemas(primary, [schema]);
+  finalize(primary);
+  assert.deepEqual(findTable(primary, 'users').rls.unknown, unknown);
+});
+
+test('review 6: an unrelated dynamic EXECUTE does not mark RLS uncertain', () => {
+  const schema = pg(`
+CREATE TABLE users (id int PRIMARY KEY);
+CREATE TABLE orders (id int PRIMARY KEY);
+DO $$ BEGIN
+  EXECUTE format('ALTER TABLE %I ADD COLUMN note text', table_name);
+END $$;
+`);
+  assert.equal(findTable(schema, 'users').rls.unknown, undefined);
+  assert.equal(findTable(schema, 'orders').rls.unknown, undefined);
+  assert.equal(findTable(schema, 'users').rls.enabled, false);
+  assert.equal(findTable(schema, 'orders').rls.enabled, false);
+  assert.equal(schema.warnings.length, 1);
+});
+
+test('review 6: a repeated loop variable keeps corresponding values paired', () => {
+  const schema = pg(`
+CREATE TABLE users.users (id int PRIMARY KEY);
+CREATE TABLE orders.orders (id int PRIMARY KEY);
+CREATE TABLE users.orders (id int PRIMARY KEY);
+CREATE TABLE orders.users (id int PRIMARY KEY);
+DO $do$
+DECLARE
+  table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY['users', 'orders'] LOOP
+    EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', table_name, table_name);
+  END LOOP;
+END
+$do$;
+`);
+  assert.equal(findTable(schema, 'users.users').rls.enabled, true);
+  assert.equal(findTable(schema, 'orders.orders').rls.enabled, true);
+  assert.equal(findTable(schema, 'users.orders').rls.enabled, false);
+  assert.equal(findTable(schema, 'orders.users').rls.enabled, false);
+  assert.deepEqual(schema.warnings, []);
+});
+
+test('review 6: more than 100 formatted RLS candidates stay dynamic and uncertain', () => {
+  const names = ['users', 'orders', ...Array.from({ length: 99 }, (_, i) => `t${i}`)];
+  const sql = [
+    'CREATE TABLE users (id int PRIMARY KEY);',
+    'CREATE TABLE orders (id int PRIMARY KEY);',
+    'DO $do$ BEGIN',
+    '  FOREACH table_name IN ARRAY ARRAY[' + names.map((name) => `'${name}'`).join(', ') + '] LOOP',
+    `    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', table_name);`,
+    '  END LOOP;',
+    'END',
+    '$do$;',
+  ].join('\n');
+  const schema = pg(sql, 'many.sql');
+  const unknown = [{ file: 'many.sql', line: 5, field: 'enabled' }];
+  assert.equal(findTable(schema, 'users').rls.enabled, false);
+  assert.equal(findTable(schema, 'orders').rls.enabled, false);
+  assert.deepEqual(findTable(schema, 'users').rls.unknown, unknown);
+  assert.deepEqual(findTable(schema, 'orders').rls.unknown, unknown);
+  assert.deepEqual(schema.warnings, [{
+    file: 'many.sql',
+    line: 5,
+    message: 'DO block builds SQL with EXECUTE; the statement could not be read',
+  }]);
 });
 
 // ---------------------------------------------------------------------------

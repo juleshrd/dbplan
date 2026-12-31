@@ -163,7 +163,18 @@ function normalizeTable(t, dialect) {
     (Array.isArray(t.checks) ? t.checks : []).map((c) => ({ name: c.name ?? null, expression: c.expression ?? '' })),
     (c) => JSON.stringify([c.name, c.expression])
   );
+  const rlsUnknown = t.rls && Array.isArray(t.rls.unknown)
+    ? dedupeBy(
+        t.rls.unknown.filter((u) => u && typeof u === 'object').map((u) => ({
+          file: u.file ?? null,
+          line: u.line ?? null,
+          field: typeof u.field === 'string' ? u.field : 'unknown',
+        })),
+        (u) => JSON.stringify([u.file, u.line, u.field])
+      )
+    : [];
   t.rls = { enabled: !!(t.rls && t.rls.enabled), forced: !!(t.rls && t.rls.forced) };
+  if (rlsUnknown.length) t.rls.unknown = rlsUnknown;
   t.policies = dedupeBy(Array.isArray(t.policies) ? t.policies : [], (p) => p.name);
   t.triggers = dedupeBy(Array.isArray(t.triggers) ? t.triggers : [], (tr) => tr.name);
   t.definition = t.definition ?? null;
@@ -384,11 +395,26 @@ export function mergeSchemas(primary, others) {
       for (const tr of t.triggers || []) {
         if (!existing.triggers.some((x) => x.name === tr.name)) existing.triggers.push(deepCopy(tr));
       }
-      if (
-        existing.rls && !existing.rls.enabled && !existing.rls.forced &&
-        t.rls && (t.rls.enabled || t.rls.forced)
-      ) {
+      existing.rls = existing.rls || { enabled: false, forced: false };
+      if (!existing.rls.enabled && !existing.rls.forced && t.rls && (t.rls.enabled || t.rls.forced)) {
+        const unknown = existing.rls.unknown;
         existing.rls = { enabled: !!t.rls.enabled, forced: !!t.rls.forced };
+        if (unknown) existing.rls.unknown = unknown;
+      }
+      if (t.rls && Array.isArray(t.rls.unknown)) {
+        const unknown = Array.isArray(existing.rls.unknown) ? existing.rls.unknown : [];
+        for (const u of t.rls.unknown) {
+          if (!u || typeof u !== 'object') continue;
+          const copy = {
+            file: u.file ?? null,
+            line: u.line ?? null,
+            field: typeof u.field === 'string' ? u.field : 'unknown',
+          };
+          if (!unknown.some((x) => x.file === copy.file && x.line === copy.line && x.field === copy.field)) {
+            unknown.push(copy);
+          }
+        }
+        if (unknown.length) existing.rls.unknown = unknown;
       }
     }
     for (const e of other.enums || []) {

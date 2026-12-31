@@ -8,7 +8,7 @@
 
 Point it at a project and your AI (Claude, Codex or Mistral Vibe) reads the schema files and the code that uses them, then builds an interactive map of the database. Every table and column is named in plain English, and the risky shapes are flagged.
 
-[![Current release](docs/images/badges/version-0.1.0.svg)](CHANGELOG.md)
+[![Current release](docs/images/badges/version-0.2.0.svg)](CHANGELOG.md)
 [![Tests run on Linux and Windows](docs/images/badges/tests.svg)](https://github.com/juleshrd/dbplan/actions/workflows/test.yml)
 [![MIT licensed](docs/images/badges/license.svg)](LICENSE)
 [![Node.js 18 or later](docs/images/badges/node.svg)](https://nodejs.org)
@@ -18,6 +18,8 @@ Point it at a project and your AI (Claude, Codex or Mistral Vibe) reads the sche
 [![Codex](docs/images/badges/codex.svg)](docs/codex.md)
 
 **[Install](#install)** · [Features](#features) · [Quick start](#quick-start) · [Screenshots](#see-it-in-action) · [Docs](docs/README.md) · [How it works](#how-it-works) · [FAQ](#faq)
+
+**[Download the Brewline demo for 0.2.0](https://github.com/juleshrd/dbplan/releases/download/v0.2.0/dbplan-demo.html)**
 
 </div>
 
@@ -109,6 +111,8 @@ Type a question at the bottom and get a written answer plus the tables involved,
 
 Plus guided **journeys** through the data ("Someone buys coffee"), a **Start here** tour, **Export** as one HTML file for sharing, search, and keyboard shortcuts.
 
+**Reports:** the [Migration report](docs/migration-report.md) compares database structure and code usage between two Git commits for pull request reviews.
+
 A real finding from the demo map, with the fix request it carries:
 
 > **Money in Coffees is stored as a floating point number** (medium). The column sample_price in coffees holds money as real. Floating point rounds in binary, so sums come out wrong and totals can drift by cents.
@@ -120,7 +124,7 @@ A real finding from the demo map, with the fix request it carries:
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/area.png" alt="Inside the Orders and payments area of Brewline: its tables in the middle, tables from other areas that point here on the left and on the right">
+<img src="docs/images/release-0.2.0-map.png" alt="The dbplan 0.2.0 map of Brewline, with tables grouped into areas and their relationships shown">
 <p><b>Areas.</b> Tables grouped by what the business does, not by which migration file created them.</p>
 </td>
 <td width="50%" valign="top">
@@ -134,7 +138,7 @@ A real finding from the demo map, with the fix request it carries:
 <p><b>Health check.</b> Findings listed with their severity, each with Show on map, a copyable fix request, and Not a problem.</p>
 </td>
 <td valign="top">
-<img src="docs/images/impact.png" alt="The impact view for a table: what points at it, what it points at, which views and functions read it, and which files touch it">
+<img src="docs/images/release-0.2.0-impact.png" alt="The dbplan 0.2.0 impact view for a table, listing the tables, views, functions and files that depend on it">
 <p><b>What breaks if I change this?</b> One click lists everything that depends on a table.</p>
 </td>
 </tr>
@@ -285,6 +289,7 @@ Details in [Privacy details](docs/privacy-and-security.md). For what the plugin 
 | [Getting started](docs/getting-started.md) | Setup, your first map, updates, removal |
 | [Map guide](docs/using-the-map.md) | Views, panels, buttons and shortcuts |
 | [How dbplan works](docs/how-it-works.md) | From scan to map: the pipeline, health checks, updates |
+| [Migration report](docs/migration-report.md) | Database structure and code usage changes between two Git commits |
 | [Health checks](docs/health-checks.md) | Each check: what it looks for, why it matters, how to fix it |
 | [Reading the live database](docs/live-database.md) | Comparing the code schema with the real database |
 | [Project files](docs/project-files.md) | The files dbplan writes, and how to edit them |

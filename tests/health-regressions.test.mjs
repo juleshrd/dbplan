@@ -473,6 +473,55 @@ test('review 7: policy-loose-check fires only for a real owner using with check 
 });
 
 // ---------------------------------------------------------------------------
+// 7b. Dynamic RLS uncertainty suppresses only categorical state findings
+// ---------------------------------------------------------------------------
+
+test('review 7b: dynamic RLS suppresses rls-off and rls-no-policy on candidate tables', () => {
+  const s = schemaFrom(`
+    create table users(id uuid primary key);
+    create table orders(id uuid primary key);
+    alter table users enable row level security;
+    DO $do$
+    DECLARE
+      table_name text;
+      table_names text[];
+    BEGIN
+      FOREACH table_name IN ARRAY table_names LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', table_name);
+      END LOOP;
+    END
+    $do$;
+  `);
+  const findings = checkHealth(s, { supabase: true });
+  assert.deepEqual(byCheck(findings, 'rls-off'), []);
+  assert.deepEqual(byCheck(findings, 'rls-no-policy'), []);
+});
+
+test('review 7b: an unrelated dynamic EXECUTE leaves rls-off findings intact', () => {
+  const s = schemaFrom(`
+    create table users(id uuid primary key);
+    create table orders(id uuid primary key);
+    DO $$ BEGIN
+      EXECUTE format('ALTER TABLE %I ADD COLUMN note text', table_name);
+    END $$;
+  `);
+  const findings = byCheck(checkHealth(s, { supabase: true }), 'rls-off');
+  assert.deepEqual(findings.map((f) => f.table).sort(), ['orders', 'users']);
+});
+
+test('review 7b: uncertainty in forced does not hide a certain enabled state', () => {
+  const s = schemaFrom(`
+    create table t(id uuid primary key);
+    alter table t enable row level security;
+  `);
+  const t = findTable(s, 't');
+  t.rls.unknown = [{ file: 'm.sql', line: 2, field: 'forced' }];
+  assert.equal(byCheck(checkHealth(s, { supabase: true }), 'rls-no-policy').length, 1);
+  t.rls.unknown = [{ file: 'm.sql', line: 2, field: 'enabled' }];
+  assert.equal(byCheck(checkHealth(s, { supabase: true }), 'rls-no-policy').length, 0);
+});
+
+// ---------------------------------------------------------------------------
 // 8. redactUrl masks query secrets and libsql auth tokens
 // ---------------------------------------------------------------------------
 

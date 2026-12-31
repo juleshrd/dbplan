@@ -9,7 +9,7 @@ The shapes and function signatures every part of dbplan agrees on.
 skills/dbplan/
   SKILL.md                     what the AI follows
   references/                  notes-format.md, writing-guide.md
-  scripts/                     scan.mjs build.mjs describe.mjs recent.mjs live.mjs open.mjs status.mjs
+  scripts/                     scan.mjs build.mjs describe.mjs recent.mjs live.mjs open.mjs status.mjs report.mjs
   scripts/lib/
     sql-tokens.mjs             SQL tokenizer
     sql-schema.mjs             applies DDL to a schema
@@ -22,6 +22,7 @@ skills/dbplan/
     drift.mjs                  code schema vs live schema
     changes.mjs                what changed since the last map / in git
     plan.mjs                   schema + notes -> plan.json
+    report.mjs                 read-only Git migration reports
   assets/
     viewer.html viewer.css viewer.js   the map page (template)
     serve.mjs                  local server: page, live reload, Ask
@@ -71,7 +72,7 @@ Table ids: the bare lower-case name when the SQL schema is `public`, `main`, `db
     uniques: [{ name: null, columns: ["email"] }],
     indexes: [{ name: "orders_customer_idx", columns: ["customer_id"], unique: false, where: null, method: null }],
     checks: [{ name: null, expression: "total >= 0" }],
-    rls: { enabled: false, forced: false },
+    rls: { enabled: false, forced: false, unknown: [{ file, line, field: "enabled" | "forced" }] }, // unknown is optional
     policies: [{ name: "…", command: "all|select|insert|update|delete", permissive: true, roles: ["public"], using: null | "…", check: null | "…", file: "…", line: 1 }],
     triggers: [{ name: "…", timing: "before", events: ["insert"], function: "touch_updated_at" }],
     definition: null | "select …",           // views only
@@ -132,7 +133,7 @@ makePlan(schema, { notes, recent, health, drift, changes, meta })
 ```
 
 Finding: `{ id, check, severity: "high|medium|low", title, detail, table: id | null, tables: [ids], columns: [], file, line, fix: "ready-to-paste request for the AI" }`. `id` is stable between runs (`check:table:columns`). `tables` lists every table a combined finding concerns (first 8 and "and N more" in the text, all in `fix`); `table` stays the first. Combined findings (one for a whole database, or more than 5 findings of the same check at medium or low merged into one) use the id `check:many:`. High findings are never merged.
-Drift: `{ id, kind: "missing-in-db|missing-in-code|column-missing-in-db|column-missing-in-code|type-differs|nullable-differs|index-missing-in-db|rls-differs", table, column, title, detail }`.
+Drift: `{ id, kind: "missing-in-db|missing-in-code|column-missing-in-db|column-missing-in-code|type-differs|nullable-differs|index-missing-in-db|rls-differs|policy-missing-in-db|policy-missing-in-code|policy-differs", table, column, title, detail }`.
 
 ## notes.json (written by the AI)
 

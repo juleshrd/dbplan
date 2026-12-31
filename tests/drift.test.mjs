@@ -22,6 +22,14 @@ function table(over = {}) {
   };
 }
 
+function policy(over = {}) {
+  return {
+    name: 'read_own', command: 'select', permissive: true, roles: ['public'],
+    using: null, check: null, file: 'a.sql', line: 1,
+    ...over,
+  };
+}
+
 function schemaWith(tables, dialect = 'postgres') {
   const s = emptySchema(dialect);
   s.tables = tables;
@@ -309,6 +317,214 @@ test('compareSchemas: rls-differs exact drift', () => {
       detail: 'The code enables row level security on orders, the live database has it switched off.',
     },
   ]);
+});
+
+
+test('compareSchemas: forced RLS has an exact drift with both sides', () => {
+  const code = schemaWith([table({ id: 'orders', name: 'orders', rls: { enabled: true, forced: true } })]);
+  const live = schemaWith([table({ id: 'orders', name: 'orders', rls: { enabled: true, forced: false } })]);
+  assert.deepEqual(compareSchemas(code, live), [
+    {
+      id: 'rls-differs:orders:forced',
+      kind: 'rls-differs',
+      table: 'orders',
+      column: null,
+      title: 'FORCE ROW LEVEL SECURITY differs for Orders',
+      detail: 'The code forces row level security on orders, the live database does not force it.',
+    },
+  ]);
+});
+
+test('compareSchemas: uncertain code RLS fields suppress only those comparisons', () => {
+  const live = schemaWith([table({
+    id: 'orders', name: 'orders', rls: { enabled: false, forced: false },
+  })]);
+  const codeWithUnknown = (field, enabled, forced) => schemaWith([table({
+    id: 'orders', name: 'orders',
+    rls: { enabled, forced, unknown: [{ file: 'a.sql', line: 1, field }] },
+  })]);
+  assert.deepEqual(compareSchemas(codeWithUnknown('enabled', true, false), live), []);
+  assert.deepEqual(compareSchemas(codeWithUnknown('forced', false, true), live), []);
+  assert.deepEqual(compareSchemas(codeWithUnknown('unknown', true, true), live), []);
+  assert.deepEqual(
+    compareSchemas(codeWithUnknown('enabled', true, true), live).map((d) => d.id),
+    ['rls-differs:orders:forced']
+  );
+  assert.deepEqual(
+    compareSchemas(codeWithUnknown('forced', true, true), live).map((d) => d.id),
+    ['rls-differs:orders']
+  );
+});
+
+test('compareSchemas: known policies are compared when code RLS is unknown', () => {
+  const code = schemaWith([table({
+    id: 'orders', name: 'orders',
+    rls: { enabled: true, forced: true, unknown: [{ file: 'a.sql', line: 1, field: 'unknown' }] },
+    policies: [policy({ using: 'true' })],
+  })]);
+  const live = schemaWith([table({
+    id: 'orders', name: 'orders', rls: { enabled: false, forced: false },
+    policies: [policy({ using: 'false' })],
+  })]);
+  assert.deepEqual(compareSchemas(code, live).map((d) => d.id), [
+    'policy-differs:orders:read_own',
+  ]);
+});
+
+test('compareSchemas: same RLS with a different USING reports both policies', () => {
+  const code = schemaWith([table({
+    id: 'orders', name: 'orders', rls: { enabled: true, forced: true },
+    policies: [policy({ using: 'auth.uid() = customer_id' })],
+  })]);
+  const live = schemaWith([table({
+    id: 'orders', name: 'orders', rls: { enabled: true, forced: true },
+    policies: [policy({ using: 'auth.uid() = other_id' })],
+  })]);
+  assert.deepEqual(compareSchemas(code, live), [
+    {
+      id: 'policy-differs:orders:read_own',
+      kind: 'policy-differs',
+      table: 'orders',
+      column: null,
+      title: 'Policy read_own differs on Orders',
+      detail: 'Code: command select, permissive, roles public, USING auth.uid() = customer_id, CHECK none. Live database: command select, permissive, roles public, USING auth.uid() = other_id, CHECK none.',
+    },
+  ]);
+});
+
+test('compareSchemas: policy role order and SQL formatting do not create drift', () => {
+  const code = schemaWith([table({
+    id: 'orders', name: 'orders',
+    policies: [policy({
+      roles: ['authenticated', 'anon'],
+      using: '((auth.uid() = customer_id))',
+      check: "(status = 'in  progress')",
+    })],
+  })]);
+  const live = schemaWith([table({
+    id: 'orders', name: 'orders',
+    policies: [policy({
+      roles: ['anon', 'authenticated'],
+      using: 'auth.uid()=customer_id',
+      check: "status='in  progress'",
+    })],
+  })]);
+  assert.deepEqual(compareSchemas(code, live), []);
+});
+
+test('compareSchemas: whitespace inside a policy literal remains significant', () => {
+  const code = schemaWith([table({
+    id: 'orders', name: 'orders', policies: [policy({ using: "status = 'in  progress'" })],
+  })]);
+  const live = schemaWith([table({
+    id: 'orders', name: 'orders', policies: [policy({ using: "status = 'in progress'" })],
+  })]);
+  assert.deepEqual(compareSchemas(code, live), [
+    {
+      id: 'policy-differs:orders:read_own',
+      kind: 'policy-differs',
+      table: 'orders',
+      column: null,
+      title: 'Policy read_own differs on Orders',
+      detail: "Code: command select, permissive, roles public, USING status = 'in  progress', CHECK none. Live database: command select, permissive, roles public, USING status = 'in progress', CHECK none.",
+    },
+  ]);
+});
+
+test('compareSchemas: quoted policy names that differ by case stay distinct', () => {
+  const code = schemaWith([table({
+    id: 'orders', name: 'orders', policies: [policy({ name: 'ReadOwn' })],
+  })]);
+  const live = schemaWith([table({
+    id: 'orders', name: 'orders', policies: [policy({ name: 'readown' })],
+  })]);
+  assert.deepEqual(compareSchemas(code, live).map((d) => d.id), [
+    'policy-missing-in-db:orders:ReadOwn',
+    'policy-missing-in-code:orders:readown',
+  ]);
+});
+
+test('compareSchemas: policy additions and removals have exact details', () => {
+  const code = schemaWith([table({
+    id: 'orders', name: 'orders', policies: [policy({ name: 'z_added', using: 'true' })],
+  })]);
+  const live = schemaWith([table({
+    id: 'orders', name: 'orders', policies: [policy({ name: 'a_removed', using: 'false' })],
+  })]);
+  assert.deepEqual(compareSchemas(code, live), [
+    {
+      id: 'policy-missing-in-db:orders:z_added',
+      kind: 'policy-missing-in-db',
+      table: 'orders',
+      column: null,
+      title: 'Policy z_added is missing in the database',
+      detail: 'The code has policy z_added on orders, but the live database does not. Code: command select, permissive, roles public, USING true, CHECK none. Live database: no policy with this name.',
+    },
+    {
+      id: 'policy-missing-in-code:orders:a_removed',
+      kind: 'policy-missing-in-code',
+      table: 'orders',
+      column: null,
+      title: 'Policy a_removed is missing in the code',
+      detail: 'The live database has policy a_removed on orders, but the code does not. Code: no policy with this name. Live database: command select, permissive, roles public, USING false, CHECK none.',
+    },
+  ]);
+});
+
+test('compareSchemas: policy drift sorting is independent of input order', () => {
+  const make = (policies) => schemaWith([table({ id: 'orders', name: 'orders', policies })]);
+  const first = compareSchemas(
+    make([policy({ name: 'z_added' }), policy({ name: 'a_added' })]),
+    make([])
+  );
+  const second = compareSchemas(
+    make([policy({ name: 'a_added' }), policy({ name: 'z_added' })]),
+    make([])
+  );
+  assert.deepEqual(first.map((d) => d.id), [
+    'policy-missing-in-db:orders:a_added',
+    'policy-missing-in-db:orders:z_added',
+  ]);
+  assert.deepEqual(first, second);
+});
+
+test('compareSchemas: forced RLS and policies respect the live read scope', () => {
+  const code = schemaWith([
+    table({
+      id: 'orders', name: 'orders', rls: { enabled: true, forced: true },
+      policies: [policy({ using: 'true' })],
+    }),
+    table({
+      id: 'auth.users', schema: 'auth', name: 'users', rls: { enabled: true, forced: true },
+      policies: [policy({ name: 'auth_policy', using: 'true' })],
+    }),
+  ]);
+  const live = schemaWith([
+    table({
+      id: 'orders', name: 'orders', rls: { enabled: true, forced: true },
+      policies: [policy({ using: 'true' })],
+    }),
+    table({
+      id: 'auth.users', schema: 'auth', name: 'users', rls: { enabled: true, forced: false },
+      policies: [],
+    }),
+  ]);
+  live.source = 'live';
+  live.schemasRead = ['public'];
+  assert.deepEqual(compareSchemas(code, live), []);
+
+  const liveOnly = schemaWith([table({ id: 'auth.users', schema: 'auth', name: 'users' })]);
+  liveOnly.source = 'live';
+  liveOnly.schemasRead = ['public'];
+  assert.deepEqual(compareSchemas(schemaWith([]), liveOnly), []);
+});
+
+test('compareSchemas: missing policy metadata is not treated as an empty policy list', () => {
+  const code = schemaWith([table({
+    id: 'orders', name: 'orders', policies: [policy({ using: 'true' })],
+  })]);
+  const live = schemaWith([table({ id: 'orders', name: 'orders', policies: undefined })]);
+  assert.deepEqual(compareSchemas(code, live), []);
 });
 
 test('compareSchemas: bookkeeping tables are ignored on both sides', () => {

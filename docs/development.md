@@ -22,6 +22,7 @@ skills/dbplan/
     describe.mjs   notes.json + worksheet for the AI to fill in
     build.mjs      validate, health, drift, changes → plan.json + index.html
     recent.mjs     facts for marking recent work
+    report.mjs     read-only Git report in Markdown or JSON
     live.mjs       read the real database (opt-in, not pre-approved)
     open.mjs       start or reuse the map's server, and open the browser
     lib/           SQL tokenizer and reader, Prisma and Drizzle readers,
@@ -67,7 +68,10 @@ node skills/dbplan/scripts/scan.mjs /path/to/project
 node skills/dbplan/scripts/describe.mjs /path/to/project
 node skills/dbplan/scripts/build.mjs /path/to/project
 node skills/dbplan/scripts/open.mjs /path/to/project
+node skills/dbplan/scripts/report.mjs . --base <git-ref> --head <git-ref> [--json]
 ```
+
+`report.mjs` prints a read-only Markdown comparison by default; `--json` selects machine-readable output. Both refs must exist locally, and the command does not fetch or check them out. See [Migration report](migration-report.md).
 
 `build.mjs` expects `dbplan/notes.json` to exist in the project; run the skill once, or hand-write a small one (format: [Contract](contract.md)).
 
@@ -102,6 +106,7 @@ Node's built-in runner does the work; there is nothing to install (`npm test` eq
 | `live.test.mjs` | reading structure from a database: a real SQLite file through `sqlite3`, and Postgres/MySQL through stand-in client programs that return canned catalog data |
 | `drift.test.mjs` | code schema vs live schema |
 | `changes.test.mjs` | diffSchemas and gitFacts |
+| `report.test.mjs` | read-only Git snapshots, Markdown and JSON migration reports |
 | `plan.test.mjs` | makePlan, validateNotes, proposeAreas |
 | `pipeline.test.mjs` | end-to-end: scan, describe, build, recent, live, open, status on small temporary projects |
 | `realworld.test.mjs` | small Prisma and Drizzle projects through scan.mjs, with exact usage |
@@ -148,7 +153,7 @@ Without the variable the test is skipped and everything else still runs. The ser
 - Versions follow [semver](https://semver.org): before 1.0, patch (0.1.x) means fixes and small improvements, minor (0.x.0) means features.
 - Users get an update only when the version changes, so ship fixes promptly instead of letting them sit on `main`.
 - Anything users will notice earns a `CHANGELOG.md` line under `## Unreleased`, worded plainly.
-- The version lives in four places that must agree: `package.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and `DBPLAN_VERSION` in `skills/dbplan/scripts/lib/plan.mjs`; the README badge matches too. The badge is the file `docs/images/badges/version-X.Y.Z.svg`: rename it and edit its text when the version changes. `tests/docs.test.mjs` fails when any differ.
+- The version lives in five places that must agree: `package.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` (the Claude marketplace), `.codex-plugin/plugin.json` and `DBPLAN_VERSION` in `skills/dbplan/scripts/lib/plan.mjs`; the README badge matches too. The badge is the file `docs/images/badges/version-X.Y.Z.svg`: rename it and edit its text when the version changes. `tests/docs.test.mjs` fails when any differ.
 
 ### Releasing
 
@@ -156,7 +161,7 @@ Without the variable the test is skipped and everything else still runs. The ser
    ```bash
    npm test
    ```
-2. Raise the version in the four places listed above, plus the README badge.
+2. Raise the version in the five places listed above, including the Claude marketplace, plus the README badge.
 3. Turn `## Unreleased` into `## X.Y.Z (YYYY-MM-DD)` in `CHANGELOG.md`.
 4. Commit, push `main`, and tag the release.
 5. Create the GitHub release from the tag; its notes are that version's changelog section.

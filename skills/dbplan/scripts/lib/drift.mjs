@@ -2,6 +2,7 @@
 // Signatures: docs/contract.md. Zero dependencies, Node 18+, ES modules.
 
 import { findColumn, sameName, idEq } from './model.mjs';
+import { tokenize } from './sql-tokens.mjs';
 
 // Schemas a default Postgres read leaves out: the Supabase internal ones.
 // drift.mjs owns the list so live.mjs can import it without a cycle.
@@ -174,6 +175,9 @@ const KIND_ORDER = {
   'nullable-differs': 5,
   'index-missing-in-db': 6,
   'rls-differs': 7,
+  'policy-missing-in-db': 8,
+  'policy-missing-in-code': 9,
+  'policy-differs': 10,
 };
 
 function usableTables(schema) {
@@ -192,6 +196,165 @@ function simpleColumns(table, columns) {
 
 function columnsKey(columns) {
   return columns.map((c) => String(c).toLowerCase()).join(',');
+}
+
+// ---------------------------------------------------------------------------
+// Postgres policies
+// ---------------------------------------------------------------------------
+
+// True only when the first and last tokens are one pair of parentheses around
+// the whole expression. Parentheses around just one operand are left alone.
+function hasOuterParens(tokens) {
+  if (tokens.length < 2) return false;
+  const first = tokens[0];
+  const last = tokens[tokens.length - 1];
+  if (!first || first.type !== 'punct' || first.value !== '(' ||
+      !last || last.type !== 'punct' || last.value !== ')') return false;
+  let depth = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type !== 'punct') continue;
+    if (token.value === '(') depth++;
+    else if (token.value === ')') {
+      depth--;
+      if (depth < 0) return false;
+      if (depth === 0 && i !== tokens.length - 1) return false;
+    }
+  }
+  return depth === 0;
+}
+
+// The code reader removes the parentheses around USING and WITH CHECK,
+// while pg_get_expr commonly adds them back. Token comparison also makes
+// formatting outside literals irrelevant. Raw token text is intentional:
+// whitespace and escapes inside strings, dollar quotes and quoted names stay
+// significant, and we do not pretend to prove arbitrary SQL expressions equal.
+function policyExpressionKey(value) {
+  if (value === null || value === undefined) return null;
+  const text = String(value);
+  if (!text.trim()) return null;
+  try {
+    let tokens = tokenize(text, 'postgres');
+    if (!tokens.length) return text.trim();
+    while (hasOuterParens(tokens)) tokens = tokens.slice(1, -1);
+    return tokens.map((token) => token.raw).join(' ');
+  } catch {
+    return text.trim();
+  }
+}
+
+function policyRoles(policy) {
+  const supplied = Array.isArray(policy.roles) ? policy.roles : ['public'];
+  const roles = (supplied.length ? supplied : ['public'])
+    .filter((role) => role !== null && role !== undefined)
+    .map((role) => String(role));
+  return [...new Set(roles)].sort(cmpStr);
+}
+
+function policyCommand(policy) {
+  const command = String(policy.command ?? 'all').toLowerCase();
+  const aliases = { r: 'select', a: 'insert', w: 'update', d: 'delete', '*': 'all' };
+  return aliases[command] ?? command;
+}
+
+function policySignature(policy) {
+  return JSON.stringify([
+    policyCommand(policy),
+    policy.permissive !== false,
+    policyRoles(policy),
+    policyExpressionKey(policy.using),
+    policyExpressionKey(policy.check),
+  ]);
+}
+
+function policyExpressionText(value) {
+  if (value === null || value === undefined || !String(value).trim()) return 'none';
+  return String(value).trim();
+}
+
+function describePolicy(policy) {
+  const roles = policyRoles(policy);
+  return 'command ' + policyCommand(policy) + ', ' +
+    (policy.permissive !== false ? 'permissive' : 'restrictive') +
+    ', roles ' + (roles.length ? roles.join(', ') : 'none') +
+    ', USING ' + policyExpressionText(policy.using) +
+    ', CHECK ' + policyExpressionText(policy.check);
+}
+
+function policyEntries(table) {
+  return (table.policies || [])
+    .map((policy, index) => ({ policy, index }))
+    .filter((entry) => entry.policy && entry.policy.name !== null &&
+      entry.policy.name !== undefined && String(entry.policy.name).length > 0)
+    .sort((a, b) =>
+      cmpStr(a.policy.name, b.policy.name) ||
+      cmpStr(describePolicy(a.policy), describePolicy(b.policy)) ||
+      a.index - b.index
+    );
+}
+
+function comparePolicies(codeTable, liveTable, push) {
+  // An old or partial cache without policy metadata is not evidence that the
+  // database has no policies.
+  if (!Array.isArray(codeTable.policies) || !Array.isArray(liveTable.policies)) return;
+  const codePolicies = policyEntries(codeTable);
+  const livePolicies = policyEntries(liveTable);
+  const usedLive = new Set();
+  const table = codeTable.id ?? liveTable.id;
+
+  for (const codeEntry of codePolicies) {
+    const codePolicy = codeEntry.policy;
+    const name = String(codePolicy.name);
+    let liveEntry = livePolicies.find(
+      (entry) => !usedLive.has(entry.index) && String(entry.policy.name) === name
+    );
+    // Policy names are exact; readers have already folded unquoted names.
+    if (!liveEntry) {
+      push({
+        id: 'policy-missing-in-db:' + table + ':' + name,
+        kind: 'policy-missing-in-db',
+        table,
+        title: 'Policy ' + name + ' is missing in the database',
+        detail: 'The code has policy ' + name + ' on ' + codeTable.name +
+          ', but the live database does not. Code: ' + describePolicy(codePolicy) +
+          '. Live database: no policy with this name.',
+      });
+      continue;
+    }
+    usedLive.add(liveEntry.index);
+    if (policySignature(codePolicy) !== policySignature(liveEntry.policy)) {
+      push({
+        id: 'policy-differs:' + table + ':' + name,
+        kind: 'policy-differs',
+        table,
+        title: 'Policy ' + name + ' differs on ' + humanName(codeTable.name),
+        detail: 'Code: ' + describePolicy(codePolicy) + '. Live database: ' +
+          describePolicy(liveEntry.policy) + '.',
+      });
+    }
+  }
+
+  for (const liveEntry of livePolicies) {
+    if (usedLive.has(liveEntry.index)) continue;
+    const livePolicy = liveEntry.policy;
+    const name = String(livePolicy.name);
+    push({
+      id: 'policy-missing-in-code:' + table + ':' + name,
+      kind: 'policy-missing-in-code',
+      table,
+      title: 'Policy ' + name + ' is missing in the code',
+      detail: 'The live database has policy ' + name + ' on ' + liveTable.name +
+        ', but the code does not. Code: no policy with this name. Live database: ' +
+        describePolicy(livePolicy) + '.',
+    });
+  }
+}
+
+function rlsFieldUnknown(table, field) {
+  const entries = table.rls && table.rls.unknown;
+  return Array.isArray(entries) && entries.some(
+    (entry) => entry && (entry.field === field || entry.field === 'unknown')
+  );
 }
 
 export function compareSchemas(code, live) {
@@ -321,7 +484,9 @@ export function compareSchemas(code, live) {
 
     const codeRls = !!(ct.rls && ct.rls.enabled);
     const liveRls = !!(lt.rls && lt.rls.enabled);
-    if (codeRls !== liveRls) {
+    const pairInScope = !unreadSchema(ct) && !unreadSchema(lt) &&
+      !isPartitionChild(ct) && !isPartitionChild(lt);
+    if (pairInScope && !rlsFieldUnknown(ct, 'enabled') && codeRls !== liveRls) {
       push({
         id: `rls-differs:${ct.id}`,
         kind: 'rls-differs',
@@ -330,9 +495,24 @@ export function compareSchemas(code, live) {
         detail: `The code ${codeRls ? 'enables' : 'does not enable'} row level security on ${ct.name}, the live database ${liveRls ? 'has it switched on' : 'has it switched off'}.`,
       });
     }
+    if (pairInScope && codeDialect === 'postgres' && liveDialect === 'postgres') {
+      const codeForced = !!(ct.rls && ct.rls.forced);
+      const liveForced = !!(lt.rls && lt.rls.forced);
+      if (!rlsFieldUnknown(ct, 'forced') && codeForced !== liveForced) {
+        push({
+          id: `rls-differs:${ct.id}:forced`,
+          kind: 'rls-differs',
+          table: ct.id,
+          title: `FORCE ROW LEVEL SECURITY differs for ${humanName(ct.name)}`,
+          detail: `The code ${codeForced ? 'forces' : 'does not force'} row level security on ${ct.name}, the live database ${liveForced ? 'forces' : 'does not force'} it.`,
+        });
+      }
+      comparePolicies(ct, lt, push);
+    }
   }
 
   for (const lt of liveTables) {
+    if (unreadSchema(lt) || isPartitionChild(lt)) continue;
     // Present in the code, even as an external stub: not missing.
     if (findById(code, lt.id)) continue;
     push({
@@ -347,9 +527,10 @@ export function compareSchemas(code, live) {
   drifts.sort(
     (a, b) =>
       cmpStr(a.table, b.table) ||
-      (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) ||
+      (KIND_ORDER[a.kind] ?? 99) - (KIND_ORDER[b.kind] ?? 99) ||
       cmpStr(a.column, b.column) ||
-      cmpStr(a.id, b.id)
+      cmpStr(a.id, b.id) ||
+      cmpStr(a.detail, b.detail)
   );
   return drifts;
 }

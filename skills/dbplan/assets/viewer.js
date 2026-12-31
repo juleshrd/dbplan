@@ -200,6 +200,10 @@ const exported = !!meta.exported;
 function label(t) { return t.label || humanize(t.name); }
 function realName(t) { return t.schema && t.schema !== 'public' && t.schema !== 'main' && t.schema !== 'dbo' ? t.schema + '.' + t.name : t.name; }
 function activeFindings(t) { return (findingsByTable.get(t.id) || []).filter(f => !state.dismissed.has(f.id)); }
+function rlsUnknown(t, field) {
+  const unknown = t.rls && Array.isArray(t.rls.unknown) ? t.rls.unknown : [];
+  return unknown.filter(u => u && (!field || u.field === field));
+}
 
 /* ---------------------------------------------------------------- state */
 
@@ -739,8 +743,10 @@ function tableCard(t, opts) {
   card.tabIndex = 0;
   card.setAttribute('role', 'button');
   const bits = [label(t)];
+  const rlsUncertain = rlsUnknown(t).length > 0;
   if (t.kind === 'view') bits.push('view');
   if (t.external) bits.push('external');
+  if (rlsUncertain) bits.push('row level security uncertain');
   const af = activeFindings(t);
   if (af.length) bits.push(af.length + (af.length === 1 ? ' issue' : ' issues'));
   if (t.recent) bits.push(t.recent.change === 'new' ? 'new' : 'changed');
@@ -831,6 +837,7 @@ function tableCard(t, opts) {
   if (t.recent) foot.appendChild(tag(t.recent.change === 'new' ? 'New' : 'Changed', 'green'));
   if (t.kind === 'view' || t.kind === 'materialized_view') foot.appendChild(tag('View', 'plain'));
   if (t.external) foot.appendChild(el('span', 'foot-item', 'External'));
+  if (rlsUncertain) foot.appendChild(tag('RLS uncertain', 'plain'));
   if (!foot.childNodes.length) foot.appendChild(el('span', 'foot-item', (t.columns || []).length + ' columns'));
   card.appendChild(foot);
 
@@ -3306,7 +3313,7 @@ function renderTablePanel(t) {
   conn.appendChild(sentences);
   body.appendChild(conn);
 
-  if (meta.dialect === 'postgres' && ((t.rls && t.rls.enabled) || (t.policies || []).length)) {
+  if (meta.dialect === 'postgres' && ((t.rls && t.rls.enabled) || (t.policies || []).length || rlsUnknown(t).length)) {
     body.appendChild(accessSection(t));
   }
 
@@ -3424,10 +3431,18 @@ function impactSection(t) {
 
 function accessSection(t) {
   const sec = section('Who can access');
+  const unknown = rlsUnknown(t);
   const rlsOn = t.rls && t.rls.enabled;
-  sec.appendChild(el('p', null, rlsOn
-    ? 'Row level security is on. These rules decide who can read and change rows through the API.'
-    : 'Row level security is off. Anyone holding the public key can read and change every row.'));
+  sec.appendChild(el('p', null, unknown.length
+    ? 'Row level security is uncertain because dynamic SQL could change it. These rules apply when it is on.'
+    : rlsOn
+      ? 'Row level security is on. These rules decide who can read and change rows through the API.'
+      : 'Row level security is off. Anyone holding the public key can read and change every row.'));
+  for (const u of unknown) {
+    const field = u.field === 'forced' ? 'Force row level security' : 'Row level security';
+    const source = u.file ? u.file + (u.line ? ':' + u.line : '') : 'unknown source';
+    sec.appendChild(el('p', 'muted', field + ' is uncertain. Dynamic SQL source: ' + source + '.'));
+  }
   const roleWords = { anon: 'anyone', public: 'anyone', authenticated: 'signed-in customers', service_role: 'the server' };
   const cmdWords = { select: 'read', insert: 'add rows to', update: 'change rows in', delete: 'delete rows from', all: 'read and change rows in' };
   for (const p of (t.policies || [])) {
@@ -3451,7 +3466,9 @@ function accessSection(t) {
     sec.appendChild(row);
   }
   if (!(t.policies || []).length) {
-    sec.appendChild(el('p', 'muted', rlsOn ? 'No policies: nobody can read this table through the API. Only the server can.' : 'No policies are defined.'));
+    sec.appendChild(el('p', 'muted', unknown.length
+      ? 'No policies are defined. Access cannot be determined while row level security is uncertain.'
+      : rlsOn ? 'No policies: nobody can read this table through the API. Only the server can.' : 'No policies are defined.'));
   }
   return sec;
 }

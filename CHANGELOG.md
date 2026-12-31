@@ -4,6 +4,14 @@ All notable changes to dbplan are listed here, in plain language. Versions follo
 
 ## Unreleased
 
+## 0.2.0 (2026-12-31)
+
+- Recognizes some generated RLS migrations built from explicit lists.
+- Marks dynamic RLS DDL as uncertain instead of guessing its effect.
+- Compares Postgres policies and FORCE RLS with the live database.
+- Adds a read-only Git report in Markdown or JSON: `node skills/dbplan/scripts/report.mjs . --base <git-ref> --head <git-ref> [--json]`. See [Migration report](docs/migration-report.md).
+- Offers a [downloadable Brewline demo](https://github.com/juleshrd/dbplan/releases/download/v0.2.0/dbplan-demo.html).
+
 ## 0.1.0 (2026-12-30)
 
 First release.

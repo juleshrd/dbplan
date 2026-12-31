@@ -97,6 +97,7 @@ async function main() {
     const plan = JSON.parse(readFileSync(join(dbplanDir, 'plan.json'), 'utf-8'));
     // Blank the absolute root so the single file can be shared anywhere.
     plan.meta.root = '';
+    plan.meta.exported = true;
     const assetsDir = join(ROOT, 'skills', 'dbplan', 'assets');
     const html = renderPage({ plan, assetsDir });
     const outPath = resolve(process.cwd(), args.values.out);

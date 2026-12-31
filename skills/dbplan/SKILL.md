@@ -1,7 +1,7 @@
 ---
 name: dbplan
 description: Draw an interactive, plain-English map of a project's database. Use when somebody asks to see, understand, document, check or update the database of their app, when they say map, diagram, ERD, schema, "what is in my database", "which tables", want a Supabase RLS check, use Prisma or Drizzle, or say "update the dbplan". Reads SQL migrations, Prisma and Drizzle schemas plus the code that uses the tables, then builds a local web page where every table and column is explained in plain language.
-allowed-tools: Bash(node ${CLAUDE_SKILL_DIR}/scripts/status.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/scan.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/describe.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/build.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/open.mjs *)
+allowed-tools: Bash(node ${CLAUDE_SKILL_DIR}/scripts/status.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/scan.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/describe.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/build.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/report.mjs *) Bash(node ${CLAUDE_SKILL_DIR}/scripts/open.mjs *)
 ---
 
 # dbplan
@@ -69,6 +69,13 @@ When the schema changed since the last map, run
 NEXT lines ask. Also check the coverage line: if columns described is lower
 than columns total, describe the new columns in `dbplan/notes.json` and build
 again. Do not redo work that is already done.
+
+## Migration report (optional)
+
+Only when the user asks to compare two Git refs, run
+`node ${CLAUDE_SKILL_DIR}/scripts/report.mjs . --base <git-ref> --head <git-ref>`.
+Add `--json` for machine-readable output. The report is read-only: it does not
+fetch, check out refs or write project files. Both refs must exist locally.
 
 ## Live database
 

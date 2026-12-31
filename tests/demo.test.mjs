@@ -238,5 +238,9 @@ test('demo: make.mjs --out writes a single file with no absolute path', (t) => {
   assert.ok(m, 'plan script element present');
   const embedded = JSON.parse(m[1]);
   assert.equal(embedded.meta.root, '', 'root is blanked');
+  assert.equal(embedded.meta.exported, true, 'exported marker present');
+  for (const key of ['areas', 'tables', 'relations', 'journeys', 'tour', 'health', 'checks', 'recent']) {
+    assert.deepEqual(embedded[key], plan[key], `${key} preserved`);
+  }
   assert.equal(embedded.tables.length, 20, 'all tables present');
 });

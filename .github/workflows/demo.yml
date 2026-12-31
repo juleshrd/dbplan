@@ -1,0 +1,32 @@
+# Rebuild the self-contained Brewline map whenever a release is published.
+name: Release demo
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  demo:
+    name: Attach the Brewline demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 18
+      - name: Build and attach the demo if it is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          if printf '%s\n' "$assets" | grep -qx 'dbplan-demo.html'; then
+            echo "dbplan-demo.html is already attached; nothing to do."
+            exit 0
+          fi
+          node demo/make.mjs --out dbplan-demo.html
+          gh release upload "$RELEASE_TAG" dbplan-demo.html

@@ -60,6 +60,8 @@ Each health finding in the panel has **Show on map** (highlights the table), **C
 
 The panel has a **What breaks if I change this?** button that opens the impact view: everything that points at the table, everything it points at, the views and functions that read it, and the files that touch it.
 
+<img src="images/impact.png" alt="The impact view for a table, listing the tables, views, functions and files that depend on it" width="720">
+
 ## Header buttons
 
 ### Search
