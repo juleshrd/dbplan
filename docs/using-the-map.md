@@ -84,9 +84,17 @@ The preview sends `{ "sql": "..." }` only to the map's local server. It never ex
 
 This is a structural preview, not migration validation. SQL is not executed, so the database can still reject the migration even when the preview result is normal. A normal result is not a guarantee that the migration will succeed.
 
-Only **ALTER TABLE ADD COLUMN**, **ALTER TABLE DROP COLUMN**, **ALTER TABLE RENAME COLUMN**, and **DROP TABLE** are recognized. Other forms may be skipped. Results show new, changed and removed tables with their details, dependency evidence, and file usage. Dependency evidence lists existing table-level schema references in the current map, labeled **View**, **Foreign key** and **Function**. It does not prove that the exact changed column is referenced. Usage is also table-level evidence from the current map, not proof of exact column references. Names of tables already on the map link back to their cards; details for new and removed tables stay visible in the preview.
+Only **ALTER TABLE ADD COLUMN**, **ALTER TABLE DROP COLUMN**, **ALTER TABLE RENAME COLUMN**, and **DROP TABLE** are recognized. Other forms may be skipped.
 
-Warnings identify their SQL line. An empty result says that no changes were recognized. A **partial** result is explicitly marked as not safe to treat as complete, because some SQL may have been skipped. Server and connection errors appear in the panel. The tool needs the local server and is removed from offline HTML exports.
+Results review **one changed table at a time**. When more than one table changed, choose **Changed table**, or use **Previous table** and **Next table**. **Tab** follows that same visual order. With either button focused, **Left** / **Right Arrow** moves between tables and **Home** / **End** jumps to the first or last; the table menu also supports its normal keyboard controls. The draft and the rest of the result stay in place while you move through the review.
+
+**Column changes in the draft** compares **Before** and **After** names and types exactly as reported. A missing side says **Not present**. A rename can appear as a paired before/after row or as separate old and new entries. On narrow screens each row becomes labeled Before and After blocks. An older preview response without column comparison data says so and still shows its reported details; the viewer does not invent defaults or extra SQL.
+
+Choose a changed table name, or a view or foreign-key dependent, to **Show on map**. This highlights and pans to the existing card without opening its details or clearing the draft, results, or current review. **Clear map focus** removes the highlight. On narrow screens the review becomes a lower sheet while map focus is active so the card remains visible above it. A new table that is not on the current map cannot be focused. Functions retain their names and, when known, their source file and line. File evidence retains the operation, path, line, method when known, and **Copy** button.
+
+The column comparison and details are changes recognized in the draft. **Table-level dependency evidence** and **Table-level usage evidence** come from the current map: they show existing views, foreign keys, functions and files related to the table, labeled **View**, **Foreign key** and **Function** where applicable. They do not prove that the exact changed column is referenced, that the draft changes those dependencies, or that the migration will break those files.
+
+Warnings identify their SQL line. An empty result says that no changes were recognized. A **partial** result keeps a compact **Partial preview** badge pinned in the panel header, including in the narrow-screen lower sheet, while the full explicit notice remains beside the review. Both say that the result is not safe to treat as complete because some SQL may have been skipped. Server and connection errors appear in the panel. The tool needs the local server and is removed from offline HTML exports; offline pages still cannot send SQL or save a draft.
 
 ### Recent work
 Shows up after your AI changed something: the changed tables together on one board, each with the request, a summary of the work, and a per-table note. Elsewhere, changed tables get a green outline and a **Changed** or **New** label.
@@ -125,7 +133,7 @@ The AI that answers is read-only: it can read files and run dbplan's lookup scri
 | `/` or `Ctrl/⌘ K` | Open search |
 | `0` | Fit the map to the screen |
 | `+` / `−` | Zoom in and out |
-| Arrow keys | Pan the canvas (when it has focus), or step through a tour or journey |
+| Arrow keys | Pan the canvas (when it has focus), step through a tour or journey, or move between preview tables when **Previous table** / **Next table** has focus |
 | `Enter` on a card | Open its details |
 | `Esc` | Close the top most panel, dialog, menu or tour |
 | Drag | Pan the map |

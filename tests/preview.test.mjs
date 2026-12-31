@@ -67,6 +67,9 @@ test('preview: Brewline-style orders.total addition is exact and preserves the b
       table: 'orders',
       change: 'changed',
       details: ['Added column total'],
+      columns: [
+        { before: null, after: { name: 'total', type: 'integer' } },
+      ],
       dependencies: ordersDependencies,
       usage: ordersUsage,
     }],
@@ -85,6 +88,10 @@ test('preview: rename and drop report structural diffs with table-level impact o
     table: 'orders',
     change: 'changed',
     details: ['Added column memo', 'Removed column note'],
+    columns: [
+      { before: null, after: { name: 'memo', type: 'text' } },
+      { before: { name: 'note', type: 'text' }, after: null },
+    ],
     dependencies: ordersDependencies,
     usage: ordersUsage,
   }]);
@@ -95,11 +102,33 @@ test('preview: rename and drop report structural diffs with table-level impact o
     table: 'orders',
     change: 'changed',
     details: ['Removed column note'],
+    columns: [
+      { before: { name: 'note', type: 'text' }, after: null },
+    ],
     dependencies: ordersDependencies,
     usage: ordersUsage,
   }]);
   assert.deepEqual(dropped.warnings, [{ line: 1, message: DROP_WARNING }]);
   assert.equal(dropped.partial, true);
+});
+
+test('preview: case-only quoted rename keeps exact column identity', () => {
+  const schema = brewlineSchema();
+  const result = previewMigration(schema, 'alter table orders rename column note to "Note";');
+
+  assert.deepEqual(result.changes, [{
+    table: 'orders',
+    change: 'changed',
+    details: ['Added column Note', 'Removed column note'],
+    columns: [
+      { before: null, after: { name: 'Note', type: 'text' } },
+      { before: { name: 'note', type: 'text' }, after: null },
+    ],
+    dependencies: ordersDependencies,
+    usage: ordersUsage,
+  }]);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.partial, false);
 });
 
 test('preview: plain DROP COLUMN warns about dependencies without cascading incoming foreign keys', () => {
@@ -110,6 +139,9 @@ test('preview: plain DROP COLUMN warns about dependencies without cascading inco
     table: 'orders',
     change: 'changed',
     details: ['Removed column id', 'Primary key is now ()'],
+    columns: [
+      { before: { name: 'id', type: 'uuid' }, after: null },
+    ],
     dependencies: ordersDependencies,
     usage: ordersUsage,
   }]);
@@ -127,6 +159,12 @@ test('preview: DROP TABLE warns about baseline dependents and CASCADE is skipped
       table: 'orders',
       change: 'removed',
       details: ['Removed table orders'],
+      columns: [
+        { before: { name: 'id', type: 'uuid' }, after: null },
+        { before: { name: 'customer_id', type: 'uuid' }, after: null },
+        { before: { name: 'total_cents', type: 'integer' }, after: null },
+        { before: { name: 'note', type: 'text' }, after: null },
+      ],
       dependencies: ordersDependencies,
       usage: ordersUsage,
     }],
@@ -165,6 +203,9 @@ test('preview: unsupported and ambiguous statements are skipped without partial 
     table: 'orders',
     change: 'changed',
     details: ['Added column total'],
+    columns: [
+      { before: null, after: { name: 'total', type: 'integer' } },
+    ],
     dependencies: ordersDependencies,
     usage: ordersUsage,
   }]);
@@ -201,6 +242,9 @@ test('preview: parser warnings make the result partial and keep draft line numbe
   );
 
   assert.deepEqual(result.changes.map((change) => change.details), [['Added column total']]);
+  assert.deepEqual(result.changes[0].columns, [
+    { before: null, after: { name: 'total', type: 'integer' } },
+  ]);
   assert.deepEqual(result.warnings, [{ line: 2, message: PARSER_WARNING }]);
   assert.equal(result.partial, true);
 });

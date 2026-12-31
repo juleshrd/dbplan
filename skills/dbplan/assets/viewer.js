@@ -227,7 +227,7 @@ const state = {
   callouts: [],
   calloutBoxes: [],
   ask: { history: [], busy: false, tables: [], available: false, lastQuestion: '', ctrl: null },
-  preview: { sql: '', busy: false, ctrl: null, seq: 0, result: null, error: '' },
+  preview: { sql: '', busy: false, ctrl: null, seq: 0, result: null, error: '', reviewIndex: 0, mapFocus: null },
   search: { items: [], active: 0 },
   transform: { x: 0, y: 0, k: 1 },
   autoFit: true,
@@ -415,18 +415,25 @@ function isTouchLayout() {
    which keeps clear of the zoom buttons. */
 function freeRect() {
   const r = { x: 0, y: 0, w: canvas.clientWidth, h: canvas.clientHeight };
+  const touch = isTouchLayout();
+  // On a phone, an active preview map focus turns the panel into a lower
+  // sheet. The map and the review are both visible; the covered ask bar is
+  // not also subtracted from the free space.
+  const previewPeek = touch && !panelEl.hidden && panelEl.classList.contains('preview-map-focused');
   const stack = $('#bottom-stack');
-  if (stack) {
+  if (stack && !previewPeek) {
     const sh = stack.offsetHeight;
     if (sh > 0) r.h -= sh + 16 + 14;
   }
-  if (isTouchLayout()) {
-    r.y += 112;
-    r.h -= 112;
+  if (touch) {
+    const top = previewPeek ? 64 : 112;
+    r.y += top;
+    r.h -= top;
   } else {
     const zoom = $('#zoom-controls');
     if (zoom && zoom.offsetWidth) r.w -= zoom.offsetWidth + 24;
   }
+  if (previewPeek) r.h -= panelEl.offsetHeight;
   if (r.w < 60) r.w = 60;
   if (r.h < 60) r.h = 60;
   return r;
@@ -517,8 +524,9 @@ async function fitView(anim) {
    space, so an open panel never hides what is selected. */
 function ensureVisible(anim) {
   const L = state.layout;
-  if (!L || !state.sel) return;
-  const p = L.positions.get('n:' + state.sel);
+  const focusId = previewMapFocus() || state.sel;
+  if (!L || !focusId) return;
+  const p = L.positions.get('n:' + focusId);
   if (!p) return;
   const f = freeRect();
   const t = state.transform;
@@ -2546,7 +2554,7 @@ function restoreBaseEdge(key, g) {
 function applyEdgeFocus() {
   if (!selGroup || !allGeom || !state.lastSpec || !state.layout) return;
   const spec = state.lastSpec;
-  const focusId = state.hoverId || playerStepTable() || state.sel || state.impact;
+  const focusId = state.hoverId || playerStepTable() || previewMapFocus() || state.sel || state.impact;
   const focusKey = (focusId || '') + '|' + (state.impact || '') + '|' + state.renderSeq;
   if (focusKey === lastFocusKey) return;
   lastFocusKey = focusKey;
@@ -2863,7 +2871,8 @@ function applyHighlight() {
   // stay at full strength, and the other cards and lines dim the way a
   // selection dims them. Closing the player restores the old highlight.
   const stepTable = playerStepTable();
-  const focus = stepTable || sel;
+  const previewFocus = previewMapFocus();
+  const focus = stepTable || previewFocus || sel;
   const askIds = new Set(state.ask.tables.map(t => t.id));
   let keep = new Set();
   if (stepTable && state.player) {
@@ -2872,10 +2881,10 @@ function applyHighlight() {
       const t = state.player.steps[j] && state.player.steps[j].table;
       if (t && byId.has(t)) keep.add(t);
     }
-  } else if (sel) {
-    keep.add(sel);
-    for (const r of (relsOut.get(sel) || [])) keep.add(r.to);
-    for (const r of (relsIn.get(sel) || [])) keep.add(r.from);
+  } else if (focus) {
+    keep.add(focus);
+    for (const r of (relsOut.get(focus) || [])) keep.add(r.to);
+    for (const r of (relsIn.get(focus) || [])) keep.add(r.from);
   }
   if (impact) keep = impactSet(impact);
   for (const [id, card] of cardEls) {
@@ -3122,9 +3131,12 @@ function focusPanel(root) {
 
 function closePanel() {
   const had = !!state.panel;
+  clearPreviewMapFocus(false);
   state.panel = null;
   state.impact = null;
   panelEl.hidden = true;
+  panelEl.classList.remove('preview-panel');
+  panelEl.classList.remove('preview-map-focused');
   clear(panelEl);
   if (state.sel) {
     state.sel = null;
@@ -3187,10 +3199,13 @@ function smallButton(text, fn) {
 }
 
 function renderPanel() {
-  if (!state.panel) { panelEl.hidden = true; clear(panelEl); return; }
+  const p = state.panel;
+  const previewOpen = !!p && p.kind === 'preview';
+  panelEl.classList.toggle('preview-panel', previewOpen);
+  if (!previewOpen) clearPreviewMapFocus(false);
+  if (!p) { panelEl.hidden = true; clear(panelEl); return; }
   panelEl.hidden = false;
   clear(panelEl);
-  const p = state.panel;
   if (p.kind === 'table') renderTablePanel(byId.get(p.id));
   else if (p.kind === 'health') renderHealthPanel();
   else if (p.kind === 'recent') renderRecentPanel();
@@ -3689,8 +3704,18 @@ function previewDependencyLabel(kind) {
 }
 
 function renderPreviewPanel() {
+  const partialBadge = tag('Partial preview', 'medium');
+  partialBadge.id = 'preview-partial-badge';
+  partialBadge.classList.add('preview-partial-badge');
+  partialBadge.hidden = true;
+  partialBadge.setAttribute('role', 'status');
+  partialBadge.setAttribute('aria-label', 'Partial preview: some SQL may have been skipped');
+  partialBadge.title = 'Some SQL may have been skipped. The full warning is beside the results.';
+  // Offline panels keep their original header. The served panel updates this
+  // badge in place, so a result never rebuilds the form or moves its focus.
+  const badges = served && !exported ? [partialBadge] : [];
   panelEl.appendChild(panelHead('Migration preview', null,
-    'Check draft SQL against this map. Nothing is executed or saved.', null));
+    'Check draft SQL against this map. Nothing is executed or saved.', badges));
   const body = el('div', 'panel-body');
   if (!served || exported) {
     const sec = section('Local server needed');
@@ -3758,6 +3783,21 @@ function invalidatePreview() {
   p.busy = false;
   p.result = null;
   p.error = '';
+  p.reviewIndex = 0;
+  clearPreviewMapFocus(false);
+}
+
+function renderPreviewPartialStatus() {
+  const badge = $('#preview-partial-badge');
+  if (!badge) return;
+  const p = state.preview;
+  const show = !p.busy && !p.error && !!(p.result && p.result.partial);
+  badge.hidden = !show;
+  // This header group contains only the partial badge; hide its margin too
+  // when there is no partial result.
+  if (badge.parentElement && badge.parentElement.classList.contains('panel-badges')) {
+    badge.parentElement.hidden = !show;
+  }
 }
 
 function renderPreviewStatus() {
@@ -3785,6 +3825,8 @@ async function previewSubmit(e) {
   if (!served || exported) return;
 
   const p = state.preview;
+  p.reviewIndex = 0;
+  clearPreviewMapFocus(false);
   if (p.ctrl) p.ctrl.abort();
   const seq = ++p.seq;
   const ctrl = new AbortController();
@@ -3830,7 +3872,198 @@ async function previewSubmit(e) {
   }
 }
 
+function previewChangeTableText(c) {
+  return c && typeof c.table === 'string' && c.table ? c.table : 'Unknown table';
+}
+
+/* Preview ids come from the same schema as the map. Prefer an exact id;
+   the fallback matches the schema reader's case-insensitive table lookup
+   without changing the spelling that is displayed. */
+function previewTableById(id) {
+  if (typeof id !== 'string' || !id) return null;
+  if (byId.has(id)) return byId.get(id);
+  const folded = id.toLowerCase();
+  return tables.find(t => String(t.id).toLowerCase() === folded) || null;
+}
+
+function previewFunctionById(id) {
+  if (typeof id !== 'string' || !id) return null;
+  return functions_.find(f => f && f.id === id)
+    || functions_.find(f => f && String(f.id).toLowerCase() === id.toLowerCase())
+    || null;
+}
+
+function previewMapFocus() {
+  const id = state.preview.mapFocus;
+  return state.panel && state.panel.kind === 'preview' && id && byId.has(id) ? id : null;
+}
+
+function renderPreviewFocusStatus() {
+  const id = previewMapFocus();
+  const status = $('#preview-map-focus-status');
+  const clear = $('#preview-clear-focus');
+  if (status) {
+    status.hidden = !id;
+    status.textContent = id ? 'Map focus: ' + id + '. Draft SQL and review results are still here.' : '';
+  }
+  if (clear) clear.hidden = !id;
+  panelEl.classList.toggle('preview-map-focused', !!id);
+}
+
+function clearPreviewMapFocus(returnFocus) {
+  const had = !!state.preview.mapFocus;
+  state.preview.mapFocus = null;
+  panelEl.classList.remove('preview-map-focused');
+  if (had) {
+    applyHighlight();
+    renderBreadcrumb();
+  }
+  renderPreviewFocusStatus();
+  if (had && returnFocus) {
+    const target = $('#preview-review-select') || $('#preview-review-next');
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+  }
+}
+
+/* Highlight and pan to an existing card without selecting its details
+   panel. In particular, do not call selectTable here: the draft, result and
+   current review must remain in place, and keyboard focus must stay in the
+   review. */
+function focusPreviewTable(id) {
+  const t = previewTableById(id);
+  if (!t || !state.panel || state.panel.kind !== 'preview') return;
+  const p = state.preview;
+  p.mapFocus = t.id;
+  state.sel = null;
+  state.impact = null;
+  state.hoverId = null;
+  if (state.player) closePlayer();
+  const needView = !viewIncludes(t.id);
+  if (needView) {
+    const area = areaOfTable.get(t.id);
+    state.view = area ? { kind: 'area', area } : { kind: 'all', area: null };
+    state.autoFit = true;
+    state.compact = false;
+    state.callouts = [];
+  } else {
+    state.autoFit = false;
+  }
+  const h = hashFor();
+  if (location.hash !== h) { suppressHash = true; location.hash = h; }
+  renderPreviewFocusStatus();
+  renderViewSwitch();
+  renderBreadcrumb();
+  const done = () => {
+    if (previewMapFocus() !== t.id) return;
+    state.autoFit = false;
+    ensureVisible(true);
+    announce(label(t) + ' focused on the map. Migration preview stays open.');
+  };
+  if (needView) renderCanvas().then(done);
+  else {
+    applyHighlight();
+    done();
+  }
+}
+
+function setPreviewReview(index, focusTarget) {
+  const result = state.preview.result;
+  if (!result || !result.changes.length) return;
+  const count = result.changes.length;
+  const wanted = Number.isFinite(index) ? Math.trunc(index) : 0;
+  state.preview.reviewIndex = (wanted % count + count) % count;
+  clearPreviewMapFocus(false);
+  renderPreviewResults();
+  const selector = focusTarget === 'select' ? '#preview-review-select'
+    : focusTarget === 'previous' ? '#preview-review-previous' : '#preview-review-next';
+  const target = $(selector);
+  if (target && !target.disabled) target.focus({ preventScroll: true });
+}
+
+function previewReview(changes) {
+  const wrap = el('div', 'preview-review');
+  const count = changes.length;
+  const index = clamp(Math.trunc(state.preview.reviewIndex) || 0, 0, count - 1);
+  state.preview.reviewIndex = index;
+  const current = changes[index];
+  const nav = el('div', 'preview-review-nav');
+  nav.setAttribute('role', 'group');
+  nav.setAttribute('aria-label', 'Changed table review');
+  nav.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight Home End');
+
+  const previous = smallButton('Previous table', () => setPreviewReview(index - 1, 'previous'));
+  previous.id = 'preview-review-previous';
+  previous.classList.add('preview-review-previous');
+  previous.disabled = count < 2;
+  previous.setAttribute('aria-controls', 'preview-review-card');
+  const next = smallButton('Next table', () => setPreviewReview(index + 1, 'next'));
+  next.id = 'preview-review-next';
+  next.classList.add('preview-review-next');
+  next.disabled = count < 2;
+  next.setAttribute('aria-controls', 'preview-review-card');
+
+  const picker = el('div', 'preview-review-picker');
+  const labelEl = el('label', 'preview-review-label', 'Changed table');
+  labelEl.htmlFor = 'preview-review-select';
+  const select = el('select', 'preview-review-select');
+  select.id = 'preview-review-select';
+  select.setAttribute('aria-controls', 'preview-review-card');
+  changes.forEach((c, i) => {
+    const kind = c && typeof c.change === 'string' && c.change ? c.change : 'change';
+    const option = el('option', null, (i + 1) + '. ' + previewChangeTableText(c) + ' (' + kind + ')');
+    option.value = String(i);
+    select.appendChild(option);
+  });
+  select.value = String(index);
+  select.addEventListener('change', () => setPreviewReview(Number(select.value), 'select'));
+  const position = el('span', 'preview-review-position', 'Table ' + (index + 1) + ' of ' + count);
+  position.setAttribute('role', 'status');
+  position.setAttribute('aria-live', 'polite');
+  position.setAttribute('aria-atomic', 'true');
+  picker.appendChild(labelEl);
+  picker.appendChild(select);
+  picker.appendChild(position);
+  // DOM and visual order agree: picker first, then Previous and Next.
+  nav.appendChild(picker);
+  nav.appendChild(previous);
+  nav.appendChild(next);
+  nav.addEventListener('keydown', (e) => {
+    // The native menu keeps its own arrow, Home and End behavior.
+    if (e.target === select || e.ctrlKey || e.metaKey || e.altKey) return;
+    let wanted = null;
+    let target = e.target === previous ? 'previous' : 'next';
+    if (e.key === 'ArrowLeft') wanted = index - 1;
+    else if (e.key === 'ArrowRight') wanted = index + 1;
+    else if (e.key === 'Home') wanted = 0;
+    else if (e.key === 'End') wanted = count - 1;
+    if (wanted == null) return;
+    e.preventDefault();
+    setPreviewReview(wanted, target);
+  });
+  wrap.appendChild(nav);
+
+  const focusStatus = el('div', 'preview-map-focus-status');
+  focusStatus.id = 'preview-map-focus-status';
+  focusStatus.hidden = true;
+  wrap.appendChild(focusStatus);
+  const clear = smallButton('Clear map focus', () => clearPreviewMapFocus(true));
+  clear.id = 'preview-clear-focus';
+  clear.hidden = true;
+  wrap.appendChild(clear);
+  wrap.appendChild(el('p', 'preview-review-help',
+    'Show on map highlights the card and keeps this draft and review open.'));
+
+  const cardWrap = el('div', 'preview-review-card');
+  cardWrap.id = 'preview-review-card';
+  cardWrap.setAttribute('role', 'region');
+  cardWrap.setAttribute('aria-label', 'Reviewing ' + previewChangeTableText(current));
+  cardWrap.appendChild(previewChangeCard(current));
+  wrap.appendChild(cardWrap);
+  return wrap;
+}
+
 function renderPreviewResults() {
+  renderPreviewPartialStatus();
   const root = $('#preview-results');
   if (!root) return;
   clear(root);
@@ -3846,12 +4079,6 @@ function renderPreviewResults() {
   if (!result) return;
   root.appendChild(el('p', 'preview-caveat',
     'This is a structural preview, not migration validation. SQL is not executed, so the database can still reject the migration.'));
-  if (result.partial) {
-    const partial = el('div', 'dialog-warn preview-partial',
-      'Partial preview: not safe to treat as complete. Some SQL may have been skipped. Review the warnings and the draft yourself.');
-    partial.setAttribute('role', 'alert');
-    root.appendChild(partial);
-  }
   if (result.warnings.length) {
     const warnings = section('Line warnings');
     for (const w of result.warnings) {
@@ -3866,12 +4093,81 @@ function renderPreviewResults() {
   }
   const changes = section(result.changes.length
     ? 'Changes (' + result.changes.length + ')' : 'Changes');
+  // Keep the explicit warning next to the one-table review, including when
+  // the reviewer moves between tables.
+  if (result.partial) {
+    const partial = el('div', 'dialog-warn preview-partial',
+      'Partial preview: not safe to treat as complete. Some SQL may have been skipped. Review the warnings and the draft yourself.');
+    partial.setAttribute('role', 'alert');
+    changes.appendChild(partial);
+  }
   if (!result.changes.length) {
     changes.appendChild(el('p', 'preview-empty', 'No changes were recognized in this draft.'));
   } else {
-    for (const c of result.changes) changes.appendChild(previewChangeCard(c));
+    changes.appendChild(previewReview(result.changes));
   }
   root.appendChild(changes);
+  renderPreviewFocusStatus();
+}
+
+function previewColumnCell(column, side) {
+  const cell = el('td', 'preview-column-cell');
+  cell.setAttribute('data-label', side);
+  if (!column || typeof column !== 'object') {
+    cell.appendChild(el('span', 'preview-column-missing', 'Not present'));
+    return cell;
+  }
+  // Names and types are displayed exactly as supplied. In particular, do
+  // not fold case to pair renames or infer defaults and additional SQL.
+  cell.appendChild(el('div', 'preview-column-name', previewText(column.name, 'Unnamed column')));
+  const type = previewText(column.type);
+  if (type) cell.appendChild(el('div', 'preview-column-type', type));
+  return cell;
+}
+
+function previewColumnChanges(c) {
+  const evidence = el('div', 'preview-evidence preview-draft-evidence');
+  if (!c || !Array.isArray(c.columns)) {
+    evidence.appendChild(el('h4', null, 'Column comparison'));
+    evidence.appendChild(el('p', 'preview-caveat',
+      'Before-and-after column data is not available in this response. The reported details are still shown; update the local server and preview again for a column comparison.'));
+    return evidence;
+  }
+  evidence.appendChild(el('h4', null, 'Column changes in the draft'));
+  if (!c.columns.length) {
+    evidence.appendChild(el('p', 'preview-caveat', 'No column changes were reported for this table.'));
+    return evidence;
+  }
+  const table = el('table', 'preview-columns');
+  table.setAttribute('aria-label', 'Before and after column changes');
+  const head = el('thead');
+  const headRow = el('tr');
+  const before = el('th', null, 'Before');
+  before.scope = 'col';
+  const after = el('th', null, 'After');
+  after.scope = 'col';
+  headRow.appendChild(before);
+  headRow.appendChild(after);
+  head.appendChild(headRow);
+  table.appendChild(head);
+  const body = el('tbody');
+  for (const pair of c.columns) {
+    const row = el('tr');
+    row.appendChild(previewColumnCell(pair && pair.before, 'Before'));
+    row.appendChild(previewColumnCell(pair && pair.after, 'After'));
+    body.appendChild(row);
+  }
+  table.appendChild(body);
+  evidence.appendChild(table);
+  return evidence;
+}
+
+function previewUsageHow(c, u) {
+  if (u && typeof u.how === 'string' && u.how) return u.how;
+  const t = previewTableById(c && c.table);
+  if (!t || !u) return '';
+  const match = (t.usedBy || []).find(item => item && item.file === u.file && item.line === u.line && item.op === u.op);
+  return match && typeof match.how === 'string' ? match.how : '';
 }
 
 function previewChangeCard(c) {
@@ -3880,10 +4176,12 @@ function previewChangeCard(c) {
   const card = el('div', 'preview-change' + (known ? ' preview-' + change : ''));
   const title = el('div', 'preview-change-title');
   const tableId = c && typeof c.table === 'string' ? c.table : '';
-  const tableText = tableId || 'Unknown table';
-  if (tableId && byId.has(tableId)) {
-    const link = linkButton(tableText, () => selectTable(tableId));
+  const tableText = previewChangeTableText(c);
+  const mapTable = previewTableById(tableId);
+  if (mapTable) {
+    const link = linkButton(tableText, () => focusPreviewTable(mapTable.id));
     link.setAttribute('aria-label', 'Show ' + tableText + ' on the map');
+    link.title = 'Keep this preview open and focus the map card';
     title.appendChild(link);
   } else {
     title.appendChild(el('span', 'preview-table', tableText));
@@ -3892,9 +4190,11 @@ function previewChangeCard(c) {
   title.appendChild(tag(known ? cap(change) : 'Change', tone));
   card.appendChild(title);
 
+  card.appendChild(previewColumnChanges(c));
+
   const details = c && Array.isArray(c.details) ? c.details : [];
   if (details.length) {
-    const evidence = el('div', 'preview-evidence');
+    const evidence = el('div', 'preview-evidence preview-draft-evidence');
     evidence.appendChild(el('h4', null, 'Details'));
     const list = el('ul', 'preview-details');
     for (const d of details) list.appendChild(el('li', null, previewText(d)));
@@ -3904,24 +4204,43 @@ function previewChangeCard(c) {
 
   const dependencies = c && Array.isArray(c.dependencies) ? c.dependencies : [];
   if (dependencies.length) {
-    const evidence = el('div', 'preview-evidence');
-    evidence.appendChild(el('h4', null, 'Dependency evidence'));
+    const evidence = el('div', 'preview-evidence preview-table-evidence');
+    evidence.appendChild(el('h4', null, 'Table-level dependency evidence'));
     evidence.appendChild(el('p', 'preview-caveat',
-      'Existing table-level schema references in the current map. They do not prove that the exact changed column is referenced.'));
+      'Existing table-level schema references in the current map. They do not prove that the exact changed column is referenced or that this draft changes these dependencies.'));
     const list = el('ul', 'preview-evidence-list');
     for (const d of dependencies) {
-      list.appendChild(el('li', null,
-        previewDependencyLabel(d && d.kind) + ': ' + previewText(d && d.name)));
+      const item = el('li', 'preview-dependency');
+      const kind = previewDependencyLabel(d && d.kind);
+      const name = previewText(d && d.name, 'Unknown dependency');
+      item.appendChild(el('span', null, kind + ': '));
+      const dependentTable = d && d.kind !== 'function' ? previewTableById(name) : null;
+      if (dependentTable) {
+        const link = linkButton(name, () => focusPreviewTable(dependentTable.id));
+        link.setAttribute('aria-label', 'Show ' + name + ' on the map');
+        link.title = 'Keep this preview open and focus the map card';
+        item.appendChild(link);
+      } else {
+        item.appendChild(el('span', null, name));
+      }
+      if (d && d.kind === 'function') {
+        const fn = previewFunctionById(name);
+        if (fn && fn.file) {
+          const source = fn.file + (fn.line != null ? ':' + previewText(fn.line) : '');
+          item.appendChild(el('span', 'preview-dependency-source', ' · ' + source));
+        }
+      }
+      list.appendChild(item);
     }
     evidence.appendChild(list);
     card.appendChild(evidence);
   }
 
   const usage = c && Array.isArray(c.usage) ? c.usage : [];
-  const used = el('div', 'preview-evidence');
+  const used = el('div', 'preview-evidence preview-table-evidence');
   used.appendChild(el('h4', null, 'Table-level usage evidence'));
   used.appendChild(el('p', 'preview-caveat',
-    'Current-map file matches for this table only. They do not identify exact column references.'));
+    'Current-map file matches for this table only. They do not identify exact column references or prove that this draft breaks them.'));
   if (!usage.length) {
     used.appendChild(el('p', 'preview-caveat', 'No table-level usage is recorded for this table.'));
   }
@@ -3936,6 +4255,8 @@ function previewChangeCard(c) {
     path.title = file;
     row.appendChild(path);
     if (u && u.line != null) row.appendChild(el('span', 'usage-line', ':' + previewText(u.line)));
+    const how = previewUsageHow(c, u);
+    if (how) row.appendChild(el('span', 'preview-usage-how', 'via ' + how));
     if (u && typeof u.file === 'string' && u.file) {
       const cp = smallButton('Copy', () => copyText(u.file, cp));
       row.appendChild(cp);
@@ -4000,25 +4321,27 @@ function renderBreadcrumb() {
   };
   const sep = () => el('span', 'sep', '›');
   const v = state.view;
+  const selectedId = previewMapFocus() || state.sel;
+  const selected = selectedId && byId.has(selectedId) ? byId.get(selectedId) : null;
   if (v.kind === 'overview') {
     bc.appendChild(crumb('All areas', null, true));
   } else if (v.kind === 'area') {
     bc.appendChild(crumb('All areas', openOverview));
     bc.appendChild(sep());
     const a = areaById.get(v.area);
-    bc.appendChild(crumb(a ? a.name : 'Area', null, !state.sel));
-    if (state.sel && byId.has(state.sel)) {
+    bc.appendChild(crumb(a ? a.name : 'Area', null, !selected));
+    if (selected) {
       bc.appendChild(sep());
-      bc.appendChild(crumb(label(byId.get(state.sel)), null, true));
+      bc.appendChild(crumb(label(selected), null, true));
     }
   } else if (v.kind === 'all') {
     if (areas.length > 1) bc.appendChild(crumb('All areas', openOverview));
     else bc.appendChild(el('span', 'crumb current', 'All areas'));
     bc.appendChild(sep());
-    bc.appendChild(crumb('All tables', null, !state.sel));
-    if (state.sel && byId.has(state.sel)) {
+    bc.appendChild(crumb('All tables', null, !selected));
+    if (selected) {
       bc.appendChild(sep());
-      bc.appendChild(crumb(label(byId.get(state.sel)), null, true));
+      bc.appendChild(crumb(label(selected), null, true));
     }
   } else if (v.kind === 'recent') {
     bc.appendChild(crumb('All areas', openOverview));
