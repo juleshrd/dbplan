@@ -144,26 +144,26 @@ Without the variable the test is skipped and everything else still runs. The ser
 
 ### Branches and commits
 
-- `main` stays releasable.
+- `stable` stays releasable.
 - Branch names say what they are: `fix/short-name`, `feat/short-name`, `docs/…`, `chore/…`.
 - Commits open with a short imperative summary; the body explains why.
 
 ### Versions and the changelog
 
 - Versions follow [semver](https://semver.org): before 1.0, patch (0.1.x) means fixes and small improvements, minor (0.x.0) means features.
-- Users get an update only when the version changes, so ship fixes promptly instead of letting them sit on `main`.
+- Users get an update only when the version changes, so ship fixes promptly instead of letting them sit on `stable`.
 - Anything users will notice earns a `CHANGELOG.md` line under `## Unreleased`, worded plainly.
 - The version lives in five places that must agree: `package.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` (the Claude marketplace), `.codex-plugin/plugin.json` and `DBPLAN_VERSION` in `skills/dbplan/scripts/lib/plan.mjs`; the README badge matches too. The badge is the file `docs/images/badges/version-X.Y.Z.svg`: rename it and edit its text when the version changes. `tests/docs.test.mjs` fails when any differ.
 
 ### Releasing
 
-1. With `main` current, run the suite:
+1. Merge `dev` into `stable` and run the suite:
    ```bash
    npm test
    ```
 2. Raise the version in the five places listed above, including the Claude marketplace, plus the README badge.
 3. Turn `## Unreleased` into `## X.Y.Z (YYYY-MM-DD)` in `CHANGELOG.md`.
-4. Commit, push `main`, and tag the release.
+4. Commit, push `stable`, and tag the release.
 5. Create the GitHub release from the tag; its notes are that version's changelog section.
 
 ### Issues and pull requests

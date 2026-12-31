@@ -1,6 +1,6 @@
 {
   "name": "dbplan",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Draw an interactive, plain-English map of a project's database.",
   "author": {
     "name": "Jules Herduin",

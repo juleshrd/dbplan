@@ -2,7 +2,10 @@
 
 All notable changes to dbplan are listed here, in plain language. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.3.0 (2026-12-31)
+
+- Preview draft SQL on the map without executing it or saving the draft. The preview recognizes column additions, drops and renames, and table drops, and warns when some SQL was skipped.
+- Review one changed table at a time, compare column names and types before and after, and inspect existing dependencies and code usage. Jump to related cards without losing the draft, including on narrow screens.
 
 ## 0.2.0 (2026-12-31)
 

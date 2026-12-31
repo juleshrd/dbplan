@@ -179,17 +179,18 @@ test('SKILL.md: body has the hard rules', () => {
 // Manifests: versions equal, required fields present
 // ---------------------------------------------------------------------------
 
-test('manifests: all at version 0.2.0 with matching name', () => {
+test('manifests: plugin versions match package.json and names are dbplan', () => {
+  const pkg = readJson(join(REPO, 'package.json'));
+  assert.equal(pkg.name, 'dbplan');
   const files = [
     join(REPO, '.claude-plugin', 'plugin.json'),
     join(REPO, '.claude-plugin', 'marketplace.json'),
     join(REPO, '.codex-plugin', 'plugin.json'),
-    join(REPO, 'package.json'),
   ];
   for (const f of files) {
     assert.ok(existsSync(f), `${f} exists`);
     const json = readJson(f);
-    assert.equal(json.version, '0.2.0', `${f} has version 0.2.0`);
+    assert.equal(json.version, pkg.version, `${f} matches the package version`);
     assert.equal(json.name, 'dbplan', `${f} has name dbplan`);
   }
 });
