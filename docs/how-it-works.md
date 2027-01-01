@@ -8,10 +8,9 @@ flowchart TD
     status -->|yes| refresh["build --refresh: re-scan, then build"]
     scan["scan: schema files + code usage"] --> describe["describe: notes.json + worksheet"]
     describe --> agent["The AI writes the notes<br/>areas, names, summaries, column text"]
-    agent --> build["build: validate, health, drift, changes<br/>plan.json + index.html"]
-    build --> recent["recent: facts for the AI<br/>then the AI writes recent.json"]
-    recent --> rebuild["build again"]
-    rebuild --> open["open: serve the map and show it"]
+    agent --> recent["recent: facts for the AI<br/>then the AI writes recent.json"]
+    recent --> build["build: validate, health, drift, changes<br/>plan.json + index.html"]
+    build --> open["open: serve the map and show it"]
     refresh --> build
 ```
 
@@ -72,7 +71,7 @@ Layout happens in the browser via [ELK](https://eclipse.dev/elk/), which keeps b
 
 ## 4. Recent work
 
-`recent.mjs` lists the facts: schema changes since the previous map, uncommitted changes, and commits from the last 14 days (max 20) that touch schema files or files that use tables. It uses read-only git commands and works without git. The AI turns these facts into `dbplan/recent.json`: the request, a summary of the work, and a note per changed table. Then `build.mjs` runs again so the recent work shows on the map.
+`recent.mjs` lists the facts: schema changes since the previous map, uncommitted changes, and commits from the last 14 days (max 20) that touch schema files or files that use tables. It uses read-only git commands and works without git. The AI turns these facts into `dbplan/recent.json`: the request, a summary of the work, and a note per changed table. On a first map, this happens before the single `build.mjs` invocation, which includes the recent work. After an update's refresh build, follow its NEXT directions if it asks for recent work and another build.
 
 ## 5. Showing it
 

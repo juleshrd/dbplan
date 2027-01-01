@@ -22,14 +22,14 @@ instructions: |
   5. Edit dbplan/notes.json: areas, plain names, summaries, column text,
      relation labels, journeys, tour. For big databases work in batches of 40
      tables.
-  6. Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` and fix what it reports.
-  7. Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the facts, then
+  6. Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the facts, then
      write dbplan/recent.json.
-  8. Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` again.
-  9. Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs . --no-open` (outside the
+  7. Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` once and fix what it
+     reports. This build includes the recent work.
+  8. Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs . --no-open` (outside the
      sandbox) and give the user the URL.
-  10. Give a short report: the shape of the data in 3 to 5 lines, high
-      findings always named, never a secret, how to update.
+  9. Give a short report: the shape of the data in 3 to 5 lines, high
+     findings always named, never a secret, how to update.
 
   Update path: `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs . --refresh`, then
   only what NEXT asks.

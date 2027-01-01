@@ -428,6 +428,43 @@ test('makePlan: no inferred relation when two tables could match', () => {
   assert.deepEqual(plan.relations, []);
 });
 
+test('makePlan: source table exclusion leaves a unique inferred target', () => {
+  const plan = planOf(schemaOf([
+    table('customer', [
+      col('id', 'uuid', { primaryKey: true, nullable: false }),
+      col('customer_id', 'uuid'),
+    ], { primaryKey: ['id'] }),
+    table('customers', [col('id', 'uuid', { primaryKey: true, nullable: false })], { primaryKey: ['id'] }),
+  ]));
+  assert.equal(plan.relations.length, 1);
+  assert.equal(plan.relations[0].id, 'customer.customer_id');
+  assert.equal(plan.relations[0].to, 'customers');
+});
+
+test('makePlan: external tables do not make an inferred target ambiguous', () => {
+  const plan = planOf(inferredSchema('uuid', [
+    table('customer', [col('id', 'uuid', { primaryKey: true, nullable: false })], { primaryKey: ['id'], external: true }),
+  ]));
+  assert.equal(plan.relations.length, 1);
+  assert.equal(plan.relations[0].to, 'customers');
+});
+
+test('makePlan: source exclusion does not hide remaining inferred ambiguity', () => {
+  const plan = planOf(schemaOf([
+    table('customer', [
+      col('id', 'uuid', { primaryKey: true, nullable: false }),
+      col('customer_id', 'uuid'),
+    ], { primaryKey: ['id'] }),
+    table('customers', [col('id', 'uuid', { primaryKey: true, nullable: false })], { primaryKey: ['id'] }),
+    table('archive.customers', [col('id', 'uuid', { primaryKey: true, nullable: false })], {
+      schema: 'archive',
+      name: 'customers',
+      primaryKey: ['id'],
+    }),
+  ]));
+  assert.deepEqual(plan.relations, []);
+});
+
 test('makePlan: no inferred relation when a real foreign key covers the column', () => {
   const s = inferredSchema();
   s.tables.find((t) => t.id === 'deliveries').foreignKeys = [
@@ -491,6 +528,61 @@ test('makePlan: usedBy lists the code files that use the table, deduplicated', (
     { file: 'src/a.ts', line: 1, op: 'write', how: 'supabase' },
     { file: 'src/b.ts', line: 9, op: 'read', how: 'sql' },
   ]);
+});
+
+test('makePlan: usedBy dedup keys cannot collide', () => {
+  const s = shopSchema();
+  s.usage = [
+    { table: 'orders', file: 'src/a.ts', line: 1, op: 'read', how: 'sql:write', columns: [] },
+    { table: 'orders', file: 'src/a.ts', line: 1, op: 'read:sql', how: 'write', columns: [] },
+    { table: 'orders', file: 'src/a.ts', line: 1, op: 'read', how: 'sql:write', columns: [] },
+  ];
+  const plan = planOf(s);
+  assert.deepEqual(plan.tables.find((t) => t.id === 'orders').usedBy, [
+    { file: 'src/a.ts', line: 1, op: 'read', how: 'sql:write' },
+    { file: 'src/a.ts', line: 1, op: 'read:sql', how: 'write' },
+  ]);
+});
+
+test('makePlan: usedBy dedup distinguishes null from missing or undefined fields', () => {
+  const s = shopSchema();
+  s.usage = [
+    { table: 'orders', file: null, line: 1, op: 'read', how: 'sql', columns: [] },
+    { table: 'orders', line: 1, op: 'read', how: 'sql', columns: [] },
+    { table: 'orders', file: null, line: 1, op: 'read', how: 'sql', columns: [] },
+    { table: 'orders', file: undefined, line: 1, op: 'read', how: 'sql', columns: [] },
+  ];
+  const plan = planOf(s);
+  assert.deepEqual(plan.tables.find((t) => t.id === 'orders').usedBy, [
+    { file: null, line: 1, op: 'read', how: 'sql' },
+    { file: undefined, line: 1, op: 'read', how: 'sql' },
+  ]);
+});
+
+test('makePlan: usedBy dedup compares nonprimitives by identity', () => {
+  const sharedFile = { name: 'src/a.ts' };
+  const equalButDistinctFile = { name: 'src/a.ts' };
+  const s = shopSchema();
+  s.usage = [
+    { table: 'orders', file: sharedFile, line: 1, op: 'read', how: 'sql', columns: [] },
+    { table: 'orders', file: sharedFile, line: 1, op: 'read', how: 'sql', columns: [] },
+    { table: 'orders', file: equalButDistinctFile, line: 1, op: 'read', how: 'sql', columns: [] },
+  ];
+  const usedBy = planOf(s).tables.find((t) => t.id === 'orders').usedBy;
+  assert.equal(usedBy.length, 2);
+  assert.strictEqual(usedBy[0].file, sharedFile);
+  assert.strictEqual(usedBy[1].file, equalButDistinctFile);
+});
+
+test('makePlan: usedBy dedup retains NaN entries that strict equality cannot match', () => {
+  const s = shopSchema();
+  s.usage = [
+    { table: 'orders', file: 'src/a.ts', line: NaN, op: 'read', how: 'sql', columns: [] },
+    { table: 'orders', file: 'src/a.ts', line: NaN, op: 'read', how: 'sql', columns: [] },
+  ];
+  const usedBy = planOf(s).tables.find((t) => t.id === 'orders').usedBy;
+  assert.equal(usedBy.length, 2);
+  assert.ok(usedBy.every((entry) => Number.isNaN(entry.line)));
 });
 
 test('makePlan: health ids are attached per table', () => {

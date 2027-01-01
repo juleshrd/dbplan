@@ -46,21 +46,23 @@ their app. Trigger words: map, diagram, ERD, schema, "what is in my database",
    (more than about 40 tables), work in batches of 40 tables, or use parallel
    helper agents when the tool has them. Every table must land in exactly one
    area.
-6. **Build.** Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` and fix what
-   it reports (lines marked ✗ are errors, ! are warnings). The build's output
-   is how you check that the notes worked: no ✗ lines, and the coverage line
-   shows how many tables and columns are described.
-7. **Recent work.** Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the
-   facts, then write `dbplan/recent.json`. If nothing was asked in this
-   conversation and git shows only an initial commit, write `{ "tasks": [] }`
-   rather than inventing a task.
-8. **Build again.** Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` so the
-   recent work shows on the map.
-9. **Open.** Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs .` to start the
+6. **Recent work.** Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the
+   facts, then write `dbplan/recent.json`. This reads the scanned schema and,
+   when present, `dbplan/.cache/previous.json`; it does not need
+   `dbplan/plan.json`. On a first map, it reports that no previous map exists.
+   If nothing was asked in this conversation and git shows only an initial
+   commit, write `{ "tasks": [] }` rather than inventing a task.
+7. **Build.** Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` once, after
+   writing the notes and recent work, and fix what it reports (lines marked ✗
+   are errors, ! are warnings). The build validates both files and includes the
+   recent work in the map. Its output is how you check that the notes worked:
+   no ✗ lines, and the coverage line shows how many tables and columns are
+   described.
+8. **Open.** Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs .` to start the
    local server and open the map.
-10. **Report.** Give a short report: the shape of the data in 3 to 5 lines, the
-    high-severity findings always named, never a secret, and how to update the
-    map later.
+9. **Report.** Give a short report: the shape of the data in 3 to 5 lines, the
+   high-severity findings always named, never a secret, and how to update the
+   map later.
 
 ## Update path
 

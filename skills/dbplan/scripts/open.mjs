@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { quotePath, resolveRoot } from './scan.mjs';
 
 const SCRIPT_DIR = dirname(realpathSync(fileURLToPath(import.meta.url)));
+const STARTUP_POLL_SCHEDULE = [0, 10, 20, 40, 50];
 
 const HELP = `Usage: node open.mjs [root] [--no-open] [--port n] [--engine x] [--stop] [--help]
 
@@ -87,6 +88,14 @@ function realpathSafe(p) {
   } catch {
     return null;
   }
+}
+
+// A port is reusable only when its ping identifies this exact map. In
+// particular, another dbplan root (or a response without a root) is not ours.
+function mapPingRoot(p) {
+  if (!p.ok || p.status !== 200 || !p.json || p.json.app !== 'dbplan' ||
+      typeof p.json.root !== 'string') return null;
+  return realpathSafe(p.json.root);
 }
 
 // Opens the URL in the default browser. Returns false when there is no
@@ -182,12 +191,15 @@ async function main() {
       process.stdout.write(`Removed a stale server record (nothing answered on port ${server.port}).\n`);
       return;
     }
-    if (!p.json || p.json.app !== 'dbplan') {
+    if (p.status !== 200 || !p.json || p.json.app !== 'dbplan') {
       throw new Error(`Port ${server.port} is not a dbplan server; not stopping it.`);
     }
-    const pingRoot = p.json.root ? realpathSafe(p.json.root) : null;
+    const pingRoot = mapPingRoot(p);
     if (pingRoot && pingRoot !== root) {
       throw new Error(`Port ${server.port} serves a different map (${p.json.root}); not stopping it.`);
+    }
+    if (!pingRoot) {
+      throw new Error(`Port ${server.port} did not identify this map's root; not stopping it.`);
     }
     try {
       process.kill(server.pid, 'SIGTERM');
@@ -211,9 +223,9 @@ async function main() {
   const existing = readServerJson(serverJsonPath);
   if (existing) {
     const p = await ping(existing.port);
-    if (p.ok && p.json && p.json.app === 'dbplan') {
-      const pingRoot = p.json.root ? realpathSafe(p.json.root) : null;
-      if (!pingRoot || pingRoot === root) {
+    const pingRoot = mapPingRoot(p);
+    if (pingRoot) {
+      if (pingRoot === root) {
         const url = `http://127.0.0.1:${existing.port}/`;
         process.stdout.write(`Map already running at ${url}\n`);
         if (!args.flags['no-open']) {
@@ -249,21 +261,30 @@ async function main() {
   child.on('error', () => {});
   child.unref();
 
-  // wait until the server answers /api/ping (it writes server.json itself)
+  // Poll immediately, then back off briefly. Every answer must identify this
+  // root: an unrelated process may already be listening on the requested port.
   const deadline = Date.now() + 15000;
   let boundPort = null;
+  let attempt = 0;
   while (Date.now() < deadline) {
-    await sleep(150);
+    const delay = STARTUP_POLL_SCHEDULE[Math.min(attempt++, STARTUP_POLL_SCHEDULE.length - 1)];
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    if (delay > 0) await sleep(Math.min(delay, remaining));
     const s = readServerJson(serverJsonPath);
     if (s) {
-      const p = await ping(s.port, 800);
-      if (p.ok && p.json && p.json.app === 'dbplan') {
+      const timeLeft = deadline - Date.now();
+      if (timeLeft <= 0) break;
+      const p = await ping(s.port, Math.min(800, timeLeft));
+      if (mapPingRoot(p) === root) {
         boundPort = s.port;
         break;
       }
     }
-    const p = await ping(port, 800);
-    if (p.ok && p.json && p.json.app === 'dbplan') {
+    const timeLeft = deadline - Date.now();
+    if (timeLeft <= 0) break;
+    const p = await ping(port, Math.min(800, timeLeft));
+    if (mapPingRoot(p) === root) {
       boundPort = port;
       break;
     }

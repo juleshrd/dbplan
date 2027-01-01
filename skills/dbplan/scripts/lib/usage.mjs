@@ -567,9 +567,63 @@ function findChainEnd(text, startIdx) {
   return i;
 }
 
+// Build all table indexes once per findUsage invocation. The matchers have
+// deliberately different fallback rules, so keep their lookup paths separate:
+// ORM ids use the first exact id, SQL keeps its exact/lowercase/bare-name
+// precedence, and Supabase/Knex use the first matching name, id, or id suffix.
+function createTableLookup(schema) {
+  const exactIds = new Map();
+  const sqlIds = new Map();
+  const sqlNames = new Map();
+  const references = new Map();
+
+  function setFirst(map, key, table) {
+    if (!map.has(key)) map.set(key, table);
+  }
+
+  for (const t of schema.tables) {
+    setFirst(exactIds, t.id, t);
+    sqlIds.set(t.id, t);
+    sqlNames.set(t.name, t);
+    sqlNames.set(t.name.toLowerCase(), t);
+
+    setFirst(references, t.name, t);
+    setFirst(references, t.id, t);
+
+    let dot = t.id.indexOf('.');
+    if (dot !== -1) {
+      const bareName = t.id.slice(dot + 1);
+      if (!sqlNames.has(bareName)) sqlNames.set(bareName, t);
+    }
+    while (dot !== -1) {
+      // endsWith('.' + name) accepts every suffix, not only the bare name.
+      const suffix = t.id.slice(dot + 1);
+      setFirst(references, suffix, t);
+      dot = t.id.indexOf('.', dot + 1);
+    }
+  }
+
+  return {
+    findExact(id) {
+      return exactIds.get(id) || null;
+    },
+    findReference(name) {
+      return references.get(name) || null;
+    },
+    findSql(name) {
+      // If the maps above miss, references can only contain an id-suffix match.
+      return sqlIds.get(name) ||
+             sqlNames.get(name) ||
+             sqlNames.get(name.toLowerCase()) ||
+             references.get(name) ||
+             null;
+    },
+  };
+}
+
 // Supabase: .from('table').select/insert/update/upsert/delete
 // The operation must come from the same call chain.
-function findSupabaseUsage(text, schema, lineStarts) {
+function findSupabaseUsage(text, tableLookup, lineStarts) {
   const results = [];
   const fromRe = /\.from\(\s*['"]([^'"]+)['"]\s*\)/g;
   let m;
@@ -582,10 +636,7 @@ function findSupabaseUsage(text, schema, lineStarts) {
     if (!isSupabaseFromReceiver(text, fromIdx)) continue;
 
     // Check if this is a known table
-    const table = schema.tables.find(t =>
-      t.name === tableName || t.id === tableName ||
-      t.id.endsWith('.' + tableName)
-    );
+    const table = tableLookup.findReference(tableName);
     if (!table) continue;
 
     // Find the end of this call chain
@@ -615,7 +666,7 @@ function findSupabaseUsage(text, schema, lineStarts) {
 // Also detects nested include/select for related tables. A call followed by
 // .useMutation()/.useQuery() is a tRPC hook on a router procedure, not a
 // Prisma client call, so it does not count.
-function findPrismaUsage(text, schema, prismaModels, prismaRelations, lineStarts) {
+function findPrismaUsage(text, tableLookup, prismaModels, prismaRelations, lineStarts) {
   if (!prismaModels || prismaModels.size === 0) return [];
   const results = [];
 
@@ -660,7 +711,7 @@ function findPrismaUsage(text, schema, prismaModels, prismaRelations, lineStarts
     while ((m = regex.exec(text)) !== null) {
       const operation = m[1];
       const matchIdx = m.index;
-      const table = schema.tables.find(t => t.id === tableId);
+      const table = tableLookup.findExact(tableId);
       if (!table) continue;
 
       let op = 'read';
@@ -687,7 +738,7 @@ function findPrismaUsage(text, schema, prismaModels, prismaRelations, lineStarts
           parentOp: op,
           relsOf: (model) => relsByModel.get(model) || new Map(),
           add: (targetTableId, nestedOp) => {
-            const target = schema.tables.find((t) => t.id === targetTableId);
+            const target = tableLookup.findExact(targetTableId);
             if (!target) return;
             const k = `${target.id}|${nestedOp}`;
             if (seen.has(k)) return;
@@ -911,7 +962,7 @@ function topLevelEntries(body) {
 // The tables read through `with: { relation: true | { ... } }` blocks of a
 // db.query.<sourceVar> chain. Relation names resolve through drizzleRelations;
 // a key that is itself a table variable name counts too.
-function findDrizzleWithTables(chain, sourceVar, drizzleTables, drizzleRelations, schema, depth = 0) {
+function findDrizzleWithTables(chain, sourceVar, drizzleTables, drizzleRelations, tableLookup, depth = 0) {
   const out = [];
   if (depth > 4) return out;
   const re = /\bwith\s*:\s*\{/g;
@@ -924,16 +975,16 @@ function findDrizzleWithTables(chain, sourceVar, drizzleTables, drizzleRelations
     for (const entry of topLevelEntries(body)) {
       const rel = drizzleRelations ? drizzleRelations.get(`${sourceVar}.${entry.key}`) : undefined;
       if (rel) {
-        const t = schema.tables.find((x) => x.id === rel.table);
+        const t = tableLookup.findExact(rel.table);
         if (t) out.push(t.id);
         if (entry.value.includes('{')) {
-          out.push(...findDrizzleWithTables(entry.value, rel.var, drizzleTables, drizzleRelations, schema, depth + 1));
+          out.push(...findDrizzleWithTables(entry.value, rel.var, drizzleTables, drizzleRelations, tableLookup, depth + 1));
         }
         continue;
       }
       const direct = drizzleTables.get(entry.key);
       if (direct !== undefined) {
-        const t = schema.tables.find((x) => x.id === direct);
+        const t = tableLookup.findExact(direct);
         if (t) out.push(t.id);
       }
     }
@@ -946,12 +997,12 @@ function findDrizzleWithTables(chain, sourceVar, drizzleTables, drizzleRelations
 // db.delete(orders), db.query.orders.findMany(). Value references count only
 // when the name comes from an import of the schema in this file; db.query.
 // keys are property names of the schema object, so the exported names apply.
-function findDrizzleUsage(text, schema, drizzleTables, drizzleRelations, lineStarts) {
+function findDrizzleUsage(text, tableLookup, drizzleTables, drizzleRelations, lineStarts) {
   if (!drizzleTables || drizzleTables.size === 0) return [];
   const results = [];
 
   for (const [expr, tableId] of resolveDrizzleLocals(text, drizzleTables)) {
-    const table = schema.tables.find((t) => t.id === tableId);
+    const table = tableLookup.findExact(tableId);
     if (!table) continue;
     const esc = escapeRegex(expr);
     const checks = [
@@ -976,7 +1027,7 @@ function findDrizzleUsage(text, schema, drizzleTables, drizzleRelations, lineSta
   }
 
   for (const [varName, tableId] of drizzleTables) {
-    const table = schema.tables.find((t) => t.id === tableId);
+    const table = tableLookup.findExact(tableId);
     if (!table) continue;
     const queryRe = new RegExp(`\\.query\\.${escapeRegex(varName)}\\.`, 'g');
     let m;
@@ -985,7 +1036,7 @@ function findDrizzleUsage(text, schema, drizzleTables, drizzleRelations, lineSta
       results.push({ table: table.id, line, op: 'read', how: 'drizzle', columns: [] });
       const chainEnd = findChainEnd(text, m.index + m[0].length);
       const chain = text.slice(m.index, chainEnd);
-      for (const nestedId of findDrizzleWithTables(chain, varName, drizzleTables, drizzleRelations, schema)) {
+      for (const nestedId of findDrizzleWithTables(chain, varName, drizzleTables, drizzleRelations, tableLookup)) {
         results.push({ table: nestedId, line, op: 'read', how: 'drizzle', columns: [] });
       }
     }
@@ -995,7 +1046,7 @@ function findDrizzleUsage(text, schema, drizzleTables, drizzleRelations, lineSta
 }
 
 // Knex: knex('table'), knex.table('table'), .table('table')
-function findKnexUsage(text, schema, lineStarts) {
+function findKnexUsage(text, tableLookup, lineStarts) {
   const results = [];
 
   // knex('table') or knex("table")
@@ -1003,9 +1054,7 @@ function findKnexUsage(text, schema, lineStarts) {
   let m;
   while ((m = knexRe.exec(text)) !== null) {
     const tableName = m[1];
-    const table = schema.tables.find(t =>
-      t.name === tableName || t.id === tableName || t.id.endsWith('.' + tableName)
-    );
+    const table = tableLookup.findReference(tableName);
     if (!table) continue;
 
     const chainEnd = findChainEnd(text, m.index + m[0].length);
@@ -1022,9 +1071,7 @@ function findKnexUsage(text, schema, lineStarts) {
   const tableRe = /\.table\(\s*['"]([^'"]+)['"]\s*\)/g;
   while ((m = tableRe.exec(text)) !== null) {
     const tableName = m[1];
-    const table = schema.tables.find(t =>
-      t.name === tableName || t.id === tableName || t.id.endsWith('.' + tableName)
-    );
+    const table = tableLookup.findReference(tableName);
     if (!table) continue;
 
     results.push({ table: table.id, line: lineAt(lineStarts, m.index), op: 'read', how: 'knex', columns: [] });
@@ -1041,27 +1088,7 @@ export function findUsage(schema, files, options = {}) {
   const { prismaModels, drizzleTables, prismaRelations, drizzleRelations } = options;
   const usageMap = new Map(); // key: table|file|op|how -> { table, file, line, op, how, columns }
 
-  // Pre-build a table lookup map for faster matching
-  const tableByName = new Map();
-  const tableById = new Map();
-  for (const t of schema.tables) {
-    tableById.set(t.id, t);
-    tableByName.set(t.name, t);
-    tableByName.set(t.name.toLowerCase(), t);
-    if (t.id.includes('.')) {
-      const bareName = t.id.slice(t.id.indexOf('.') + 1);
-      if (!tableByName.has(bareName)) tableByName.set(bareName, t);
-    }
-  }
-
-  // Helper to find a table by name or id
-  const findTable = (name) => {
-    return tableById.get(name) ||
-           tableByName.get(name) ||
-           tableByName.get(name.toLowerCase()) ||
-           schema.tables.find(t => t.id.endsWith('.' + name)) ||
-           null;
-  };
+  const tableLookup = createTableLookup(schema);
 
   for (const f of files) {
     const { file, text } = f;
@@ -1082,7 +1109,7 @@ export function findUsage(schema, files, options = {}) {
       if (!looksLikeSql(str.value)) continue;
       const tables = extractSqlTables(str.value);
       for (const { name: tableName, op } of tables) {
-        const table = findTable(tableName);
+        const table = tableLookup.findSql(tableName);
         if (!table) continue;
         fileUsage.push({
           table: table.id,
@@ -1096,26 +1123,26 @@ export function findUsage(schema, files, options = {}) {
     }
 
     // 2. Supabase (uses stripped text)
-    for (const u of findSupabaseUsage(strippedText, schema, lineStarts)) {
+    for (const u of findSupabaseUsage(strippedText, tableLookup, lineStarts)) {
       fileUsage.push({ ...u, file });
     }
 
     // 3. Prisma (uses stripped text)
     if (prismaModels) {
-      for (const u of findPrismaUsage(strippedText, schema, prismaModels, prismaRelations, lineStarts)) {
+      for (const u of findPrismaUsage(strippedText, tableLookup, prismaModels, prismaRelations, lineStarts)) {
         fileUsage.push({ ...u, file });
       }
     }
 
     // 4. Drizzle (uses stripped text)
     if (drizzleTables) {
-      for (const u of findDrizzleUsage(strippedText, schema, drizzleTables, drizzleRelations, lineStarts)) {
+      for (const u of findDrizzleUsage(strippedText, tableLookup, drizzleTables, drizzleRelations, lineStarts)) {
         fileUsage.push({ ...u, file });
       }
     }
 
     // 5. Knex (uses stripped text)
-    for (const u of findKnexUsage(strippedText, schema, lineStarts)) {
+    for (const u of findKnexUsage(strippedText, tableLookup, lineStarts)) {
       fileUsage.push({ ...u, file });
     }
 

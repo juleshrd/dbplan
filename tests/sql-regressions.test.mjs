@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptySchema, finalize, findTable, mergeSchemas } from '../skills/dbplan/scripts/lib/model.mjs';
 import { applySql } from '../skills/dbplan/scripts/lib/sql-schema.mjs';
+import { tokenize } from '../skills/dbplan/scripts/lib/sql-tokens.mjs';
 
 function pg(sql, file = 'm.sql') {
   const schema = emptySchema('postgres');
@@ -1090,4 +1091,20 @@ test('supabase set: a realistic migration run ends with the expected schema', ()
 
   // nothing about tables could not be read
   assert.deepEqual(schema.warnings, []);
+});
+
+test('tokenizer word checks preserve UTF-16 code-unit boundaries and offsets', () => {
+  assert.deepEqual(tokenize('A😀B', 'postgres'), [
+    { type: 'word', value: 'a😀b', raw: 'A😀B', start: 0, end: 4, line: 1 },
+  ]);
+  assert.deepEqual(tokenize(':😀 $😀', 'sqlite').map((t) => [t.type, t.value, t.start, t.end]), [
+    ['param', ':😀', 0, 3],
+    ['param', '$😀', 4, 7],
+  ]);
+  assert.deepEqual(tokenize('0xA_F 0x😀', 'mysql').map((t) => [t.type, t.raw, t.start, t.end]), [
+    ['number', '0xA', 0, 3],
+    ['word', '_F', 3, 5],
+    ['number', '0x', 6, 8],
+    ['word', '😀', 8, 10],
+  ]);
 });

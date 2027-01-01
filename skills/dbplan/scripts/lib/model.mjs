@@ -186,34 +186,69 @@ function normalizeTable(t, dialect) {
   t.line = t.line ?? null;
 }
 
-// The table a written reference points at, or null. Accepts a canonical id, a
-// bare name and schema.name text (public.profiles resolves to the table whose
-// id is "profiles"). No bare-name fallback for dotted refs: auth.users must
-// not link to a public.users.
-export function resolveTableRef(schema, ref) {
+function resolveRefUsing(ref, find) {
   if (ref === null || ref === undefined || ref === '') return null;
-  const direct = findTable(schema, ref);
+  const direct = find(ref);
   if (direct) return direct;
   const s = String(ref);
   const dot = s.indexOf('.');
   if (dot > 0) {
-    const viaId = findTable(schema, tableId(s.slice(0, dot), s.slice(dot + 1)));
+    const viaId = find(tableId(s.slice(0, dot), s.slice(dot + 1)));
     if (viaId) return viaId;
   }
   return null;
 }
 
-// Finds the table a reference points at, or adds an external stub for it.
-// Returns the table (existing or new), or null when the ref is empty.
-export function ensureExternal(schema, refId, referrer) {
-  if (refId === null || refId === undefined || refId === '') return null;
-  const found = resolveTableRef(schema, refId);
-  if (found) return found;
+// The table a written reference points at, or null. Accepts a canonical id, a
+// bare name and schema.name text (public.profiles resolves to the table whose
+// id is "profiles"). No bare-name fallback for dotted refs: auth.users must
+// not link to a public.users.
+export function resolveTableRef(schema, ref) {
+  return resolveRefUsing(ref, (id) => findTable(schema, id));
+}
+
+// Finalize-only lookup state. Nothing is retained on the schema or module, so
+// later external mutations cannot inherit a stale index.
+function createTableRefIndex(tables) {
+  const exactIds = new Map();
+  const caseInsensitiveIds = new Map();
+  const bareNames = new Map();
+
+  function add(t) {
+    if (!exactIds.has(t.id)) exactIds.set(t.id, t);
+    const lowerId = String(t.id).toLowerCase();
+    if (!caseInsensitiveIds.has(lowerId)) caseInsensitiveIds.set(lowerId, t);
+    const lowerName = String(t.name).toLowerCase();
+    const named = bareNames.get(lowerName);
+    if (named) named.count++;
+    else bareNames.set(lowerName, { table: t, count: 1 });
+  }
+
+  function find(id) {
+    if (id === null || id === undefined) return null;
+    const exact = exactIds.get(id);
+    if (exact !== undefined && exact.id === id) return exact;
+    const text = String(id);
+    const lower = text.toLowerCase();
+    const ci = caseInsensitiveIds.get(lower);
+    if (ci) return ci;
+    if (!text.includes('.')) {
+      const named = bareNames.get(lower);
+      if (named && named.count === 1) return named.table;
+    }
+    return null;
+  }
+
+  for (const t of tables) add(t);
+  return { add, resolve: (ref) => resolveRefUsing(ref, find) };
+}
+
+function createExternalTable(schema, refId, referrer) {
   const s = String(refId);
   const dot = s.indexOf('.');
   const schemaName = dot >= 0 ? s.slice(0, dot) : defaultSchema(schema.dialect);
   const name = dot >= 0 ? s.slice(dot + 1) : s;
-  const table = {
+  return {
     id: tableId(schemaName, name),
     schema: schemaName,
     name,
@@ -237,8 +272,29 @@ export function ensureExternal(schema, refId, referrer) {
     file: referrer ? referrer.file ?? null : null,
     line: referrer ? referrer.line ?? null : null,
   };
+}
+
+function insertExternal(schema, refId, referrer, index) {
+  const table = createExternalTable(schema, refId, referrer);
   schema.tables.push(table);
+  if (index) index.add(table);
   return table;
+}
+
+// Finds the table a reference points at, or adds an external stub for it.
+// Returns the table (existing or new), or null when the ref is empty.
+export function ensureExternal(schema, refId, referrer) {
+  if (refId === null || refId === undefined || refId === '') return null;
+  const found = resolveTableRef(schema, refId);
+  if (found) return found;
+  return insertExternal(schema, refId, referrer);
+}
+
+function ensureExternalIndexed(schema, refId, referrer, index) {
+  if (refId === null || refId === undefined || refId === '') return null;
+  const found = index.resolve(refId);
+  if (found) return found;
+  return insertExternal(schema, refId, referrer, index);
 }
 
 // Adds external tables for unknown refs, fills refColumns from the target's
@@ -271,10 +327,11 @@ export function finalize(schema) {
   schema.functions = dedupeBy(schema.functions, (f) => f.id);
 
   // resolve foreign keys and view dependencies; external stubs for unknown refs
+  const tableRefs = createTableRefIndex(schema.tables);
   for (const t of [...schema.tables]) {
     for (const fk of t.foreignKeys) {
       if (fk.refTable === null || fk.refTable === undefined) continue;
-      const target = resolveTableRef(schema, fk.refTable);
+      const target = tableRefs.resolve(fk.refTable);
       if (target) {
         fk.refTable = target.id;
         if (!fk.refColumns || fk.refColumns.length === 0) {
@@ -286,7 +343,7 @@ export function finalize(schema) {
                 : [];
         }
       } else {
-        const stub = ensureExternal(schema, fk.refTable, t);
+        const stub = ensureExternalIndexed(schema, fk.refTable, t, tableRefs);
         if (stub) {
           fk.refTable = stub.id;
           if (!fk.refColumns || fk.refColumns.length === 0) fk.refColumns = ['id'];
@@ -296,11 +353,11 @@ export function finalize(schema) {
     if (t.kind === 'view' || t.kind === 'materialized_view') {
       const deps = [];
       for (const d of t.dependsOn) {
-        const target = resolveTableRef(schema, d);
+        const target = tableRefs.resolve(d);
         if (target) {
           if (!idEq(target.id, t.id) && !deps.includes(target.id)) deps.push(target.id);
         } else {
-          const stub = ensureExternal(schema, d, t);
+          const stub = ensureExternalIndexed(schema, d, t, tableRefs);
           const id = stub ? stub.id : d;
           if (!deps.includes(id)) deps.push(id);
         }
@@ -344,7 +401,7 @@ export function finalize(schema) {
   for (const f of schema.functions) {
     const tabs = [];
     for (const d of f.tables || []) {
-      const target = resolveTableRef(schema, d);
+      const target = tableRefs.resolve(d);
       if (!target) continue;
       if (!tabs.includes(target.id)) tabs.push(target.id);
     }

@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { detectEngine } from '../skills/dbplan/scripts/build.mjs';
 import { maskSecrets } from '../skills/dbplan/scripts/describe.mjs';
 import { readEnvFile, redactForPrint } from '../skills/dbplan/scripts/live.mjs';
+import { detectCodeHints, scanSchema } from '../skills/dbplan/scripts/scan.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPTS = join(REPO, 'skills', 'dbplan', 'scripts');
@@ -289,6 +290,79 @@ test('scan: drizzle + sqlite project reads tables and the reference', (t) => {
   const posts = schema.tables.find((x) => x.id === 'posts');
   assert.equal(posts.foreignKeys[0].refTable, 'users');
   assert.deepEqual(posts.foreignKeys[0].columns, ['user_id']);
+});
+
+test('scan: shares successful Drizzle and code reads with a custom reader', (t) => {
+  const dir = newDir(t);
+  const texts = new Map([
+    ['drizzle/schema.ts', DRIZZLE_SCHEMA],
+    ['src/app.ts', "import { users } from '../drizzle/schema';\ndb.select().from(users);\n"],
+  ]);
+  const reads = new Map();
+  const { schema, codeFiles } = scanSchema(dir, {
+    files: [...texts.keys()],
+    readText: (file) => {
+      reads.set(file, (reads.get(file) || 0) + 1);
+      return texts.get(file);
+    },
+  });
+  assert.equal(reads.get('drizzle/schema.ts'), 1);
+  assert.equal(reads.get('src/app.ts'), 1);
+  assert.equal(codeFiles, 2);
+  assert.ok(schema.usage.some((u) => u.table === 'users' && u.how === 'drizzle'));
+});
+
+test('scan: custom reader rejections and the code byte limit are preserved', (t) => {
+  const dir = newDir(t);
+  const large = 'é'.repeat(1024 * 1024);
+  const texts = new Map([
+    ['drizzle/schema.ts', DRIZZLE_SCHEMA],
+    ['src/exact.ts', 'x'.repeat(1024 * 1024)],
+    ['src/large.ts', large],
+  ]);
+  const reads = new Map();
+  const { schema, codeFiles } = scanSchema(dir, {
+    files: [...texts.keys(), 'src/missing.ts'],
+    readText: (file) => {
+      reads.set(file, (reads.get(file) || 0) + 1);
+      return texts.get(file);
+    },
+  });
+  assert.equal(codeFiles, 2, 'exactly 1 MiB is accepted');
+  assert.equal(schema.tables.length, 2);
+  assert.equal(reads.get('src/exact.ts'), 1);
+  assert.equal(reads.get('src/missing.ts'), 2, 'failed reads are not memoized');
+  assert.equal(schema.codeHints.hashesPasswords, false);
+  assert.equal(schema.codeHints.authLibrary, false);
+});
+
+test('detectCodeHints: stops only when both final booleans are true', () => {
+  let reads = 0;
+  const file = (text) => ({
+    get text() {
+      reads++;
+      return text;
+    },
+  });
+  const unused = () => ({
+    get text() {
+      throw new Error('hint scan did not stop');
+    },
+  });
+
+  assert.deepEqual(detectCodeHints([
+    file("import auth from 'lucia';"),
+    file("import bcrypt from 'bcrypt';"),
+    unused(),
+  ]), { hashesPasswords: true, authLibrary: true });
+  assert.equal(reads, 2, 'auth alone must not stop the scan');
+
+  reads = 0;
+  assert.deepEqual(detectCodeHints([
+    file("import auth from 'better-auth';"),
+    unused(),
+  ]), { hashesPasswords: true, authLibrary: true });
+  assert.equal(reads, 1, 'two final true results stop the scan');
 });
 
 // ---------------------------------------------------------------------------

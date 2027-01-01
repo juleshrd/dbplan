@@ -1,7 +1,7 @@
 // drift.mjs — code schema vs live schema.
 // Signatures: docs/contract.md. Zero dependencies, Node 18+, ES modules.
 
-import { findColumn, sameName, idEq } from './model.mjs';
+import { findColumn, idEq } from './model.mjs';
 import { tokenize } from './sql-tokens.mjs';
 
 // Schemas a default Postgres read leaves out: the Supabase internal ones.
@@ -186,6 +186,23 @@ function usableTables(schema) {
   );
 }
 
+// Match the old sameName lookup's key, including its null/undefined behavior.
+function tableKey(id) {
+  return id === null || id === undefined ? id : String(id).toLowerCase();
+}
+
+// Keep every entry, including external and bookkeeping tables, and keep the
+// first entry for duplicate ids just like the former linear find did.
+function indexTablesById(schema) {
+  const byId = new Map();
+  for (const table of schema.tables || []) {
+    if (!table) continue;
+    const key = tableKey(table.id);
+    if (!byId.has(key)) byId.set(key, table);
+  }
+  return byId;
+}
+
 // True when every entry is a plain column name of the table, so the
 // column list can be compared reliably (expression indexes are skipped).
 function simpleColumns(table, columns) {
@@ -368,8 +385,8 @@ export function compareSchemas(code, live) {
 
   // Strict id match (no bare-name fallback): auth.users must not stand in
   // for public.users when deciding whether a table is known on one side.
-  const findById = (schema, id) =>
-    (schema.tables || []).find((t) => t && sameName(t.id, id)) ?? null;
+  const codeById = indexTablesById(code);
+  const liveById = indexTablesById(live);
 
   // Schemas the live read did not look at. With an explicit schemas option
   // the live schema records the list it was asked to read; a default read
@@ -390,7 +407,7 @@ export function compareSchemas(code, live) {
   const isPartitionChild = (t) => partitionChildren.some((id) => idEq(id, t.id));
 
   for (const ct of codeTables) {
-    const seen = findById(live, ct.id);
+    const seen = liveById.get(tableKey(ct.id)) ?? null;
     // Known on the live side only as an external reference: not missing.
     if (seen && seen.external) continue;
     const lt = seen && !seen.external ? seen : null;
@@ -514,7 +531,7 @@ export function compareSchemas(code, live) {
   for (const lt of liveTables) {
     if (unreadSchema(lt) || isPartitionChild(lt)) continue;
     // Present in the code, even as an external stub: not missing.
-    if (findById(code, lt.id)) continue;
+    if (codeById.has(tableKey(lt.id))) continue;
     push({
       id: `missing-in-code:${lt.id}`,
       kind: 'missing-in-code',

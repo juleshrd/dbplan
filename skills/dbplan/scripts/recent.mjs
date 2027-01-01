@@ -90,7 +90,7 @@ async function main() {
 
   out.push('NEXT:');
   out.push('  - Turn these facts into dbplan/recent.json: { "tasks": [{ "title", "request", "summary", "items": [{ "table", "change": "new|changed", "note", "columns" }] }] }');
-  out.push(`  - Then rebuild the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}`);
+  out.push(`  - Then build the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}`);
   process.stdout.write(out.join('\n') + '\n');
 }
 

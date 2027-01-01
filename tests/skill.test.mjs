@@ -175,6 +175,15 @@ test('SKILL.md: body has the hard rules', () => {
   assert.ok(text.includes('--refresh'), 'update path uses --refresh');
 });
 
+test('Codex agent: recent work precedes the single initial build', () => {
+  const text = readFileSync(join(SKILL_DIR, 'agents', 'openai.yaml'), 'utf-8');
+  const steps = text.split('  Steps:\n')[1].split('\n  Update path:')[0];
+  const recentStep = steps.indexOf('scripts/recent.mjs');
+  const buildStep = steps.indexOf('scripts/build.mjs');
+  assert.ok(recentStep >= 0 && buildStep > recentStep, 'recent work is gathered before the first build');
+  assert.equal((steps.match(/scripts\/build\.mjs/g) || []).length, 1, 'the initial workflow invokes build once');
+});
+
 // ---------------------------------------------------------------------------
 // Manifests: versions equal, required fields present
 // ---------------------------------------------------------------------------
@@ -324,6 +333,16 @@ test('SKILL.md: body sends the AI to describe.mjs --guide, one command at a time
 
   // recent.json stays empty when there is nothing to report.
   assert.ok(text.includes('{ "tasks": [] }'), 'recent.json is { "tasks": [] } when nothing was asked');
+
+  // Recent facts come before the first build, so the initial map needs one
+  // build rather than a build followed by another just to include recent work.
+  const steps = text.split('## Steps')[1].split('## Update path')[0];
+  const recentStep = steps.indexOf('**Recent work.**');
+  const buildStep = steps.indexOf('**Build.**');
+  assert.ok(recentStep >= 0 && buildStep > recentStep, 'recent work is gathered before the first build');
+  assert.equal((steps.match(/scripts\/build\.mjs/g) || []).length, 1, 'the initial workflow invokes build once');
+  assert.ok(steps.includes('dbplan/.cache/previous.json'), 'recent work documents its optional previous snapshot');
+  assert.ok(steps.includes('does not need\n   `dbplan/plan.json`'), 'recent work does not depend on an existing plan');
 });
 
 // ---------------------------------------------------------------------------
@@ -455,19 +474,41 @@ create policy "read own" on customers for select using (true);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(join(proj, 'dbplan', 'notes.json')), 'notes.json created');
 
-  // build
+  // recent, before the first build: neither a plan nor a previous snapshot exists
+  assert.ok(!existsSync(join(proj, 'dbplan', 'plan.json')), 'no plan is needed by recent.mjs');
+  assert.ok(!existsSync(join(proj, 'dbplan', '.cache', 'previous.json')), 'no previous snapshot exists yet');
+  r = spawnSync(process.execPath, [join(scripts, 'recent.mjs'), proj], { encoding: 'utf-8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    r.stdout.includes('(no previous map yet: dbplan/.cache/previous.json is missing)'),
+    r.stdout
+  );
+  writeFileSync(
+    join(proj, 'dbplan', 'recent.json'),
+    JSON.stringify({
+      tasks: [{
+        title: 'Orders',
+        request: 'Map the database',
+        summary: 'Added customer orders.',
+        items: [{ table: 'orders', change: 'new', note: 'New customer orders.', columns: ['total_cents'] }],
+      }],
+    }, null, 2)
+  );
+
+  // build once, after both notes and recent work have been written
   r = spawnSync(process.execPath, [join(scripts, 'build.mjs'), proj], {
     encoding: 'utf-8',
     env: { PATH: process.env.PATH, HOME: process.env.HOME },
   });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(r.stdout.includes('Map built: 2 tables'), r.stdout);
+  assert.ok(!r.stdout.includes('✗'), r.stdout);
   assert.ok(existsSync(join(proj, 'dbplan', 'index.html')), 'index.html written');
-  assert.ok(existsSync(join(proj, 'dbplan', 'plan.json')), 'plan.json written');
-
-  // recent
-  r = spawnSync(process.execPath, [join(scripts, 'recent.mjs'), proj], { encoding: 'utf-8' });
-  assert.equal(r.status, 0, r.stderr);
+  const planPath = join(proj, 'dbplan', 'plan.json');
+  assert.ok(existsSync(planPath), 'plan.json written');
+  const plan = readJson(planPath);
+  assert.equal(plan.recent.tasks.length, 1, 'the first build includes recent work');
+  assert.equal(plan.tables.find((table) => table.id === 'orders').recent.change, 'new');
 
   // status (map exists now)
   r = spawnSync(process.execPath, [join(scripts, 'status.mjs'), proj], { encoding: 'utf-8' });

@@ -29,6 +29,7 @@ import { makeFakePrograms, pathValue, setPathValue, writeFakeProgram } from './h
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE_ASSET = path.join(REPO, 'skills', 'dbplan', 'assets', 'serve.mjs');
 const QUERY_ASSET = path.join(REPO, 'skills', 'dbplan', 'assets', 'query.mjs');
+const OPEN_SCRIPT = path.join(REPO, 'skills', 'dbplan', 'scripts', 'open.mjs');
 const FIXTURE = path.join(REPO, 'tests', 'fixtures', 'plan-brewline.json');
 const PLAN = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
 
@@ -423,6 +424,28 @@ function runStop(proj) {
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
     child.on('exit', (code) => resolve({ status: code, stdout: out, stderr: err }));
+  });
+}
+
+// Async so a dummy server in this process can answer while the CLI runs.
+function runOpen(proj, args = [], opts = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [OPEN_SCRIPT, proj.dir, ...args], {
+      env: { ...process.env, ...(opts.env || {}) },
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`open.mjs timed out. out=${out} err=${err}`));
+    }, 20000);
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ status: code, stdout: out, stderr: err });
+    });
   });
 }
 
@@ -1306,6 +1329,110 @@ test('three questions at most overall', async (t) => {
   for (const h of handles) h.req.destroy();
   await waitFor(() => pids.every((p) => !pidAlive(p)), 8000);
   assert.ok(pids.every((p) => !pidAlive(p)), 'engine still alive after Stop');
+});
+
+/* ---------------------------------------------------------------- open CLI */
+
+test('open CLI: stale record, cold start, reuse, alternate port, no-open and stop', async (t) => {
+  const proj = makeProject(t);
+  const port = await freePort();
+  const cache = path.join(proj.dbplan, '.cache');
+  const recordPath = path.join(cache, 'server.json');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(recordPath, JSON.stringify({ pid: 999999, port, startedAt: new Date().toISOString() }));
+
+  const marker = path.join(proj.dir, 'browser-opened');
+  const fake = makeFakePrograms(t, {
+    'xdg-open': `#!/usr/bin/env node
+require('fs').writeFileSync(process.env.OPEN_MARKER, 'opened');
+`,
+  }, { path: 'none' });
+  const env = { ...process.env, HOME: proj.dir, DISPLAY: ':dbplan-test', OPEN_MARKER: marker };
+  setPathValue(env, fake.bin);
+  delete env.WAYLAND_DISPLAY;
+
+  let serverPid = null;
+  onCleanup(t, async () => {
+    let recordedPid = null;
+    try { recordedPid = JSON.parse(fs.readFileSync(recordPath, 'utf8')).pid; } catch {}
+    const pid = serverPid || recordedPid;
+    if (!pid || !pidAlive(pid)) return;
+    const res = await runOpen(proj, ['--stop'], { env });
+    if (res.status === 0 && !pidAlive(pid)) return;
+    if (process.platform === 'win32') await taskkillTree(pid);
+    else { try { process.kill(pid, 'SIGKILL'); } catch {} }
+  });
+
+  const cold = await runOpen(proj, ['--no-open', '--port', String(port)], { env });
+  assert.equal(cold.status, 0, cold.stderr);
+  assert.ok(cold.stdout.includes(`Map running at http://127.0.0.1:${port}/`), cold.stdout);
+  assert.ok(cold.stdout.includes(`Serving ${fs.realpathSync(proj.dir)}`), cold.stdout);
+  const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+  assert.equal(record.port, port);
+  assert.notEqual(record.pid, 999999, 'stale record was not replaced');
+  serverPid = record.pid;
+  const ping = await request(port, { path: '/api/ping' });
+  assert.equal(JSON.parse(ping.body).root, fs.realpathSync(proj.dir));
+  assert.equal(fs.existsSync(marker), false, '--no-open invoked the browser opener');
+
+  const reused = await runOpen(proj, ['--no-open', '--port', String(port)], { env });
+  assert.equal(reused.status, 0, reused.stderr);
+  assert.ok(reused.stdout.includes(`Map already running at http://127.0.0.1:${port}/`), reused.stdout);
+  assert.equal(JSON.parse(fs.readFileSync(recordPath, 'utf8')).pid, serverPid);
+  assert.equal(fs.existsSync(marker), false, 'reuse invoked the browser opener');
+
+  const stopped = await runOpen(proj, ['--stop'], { env });
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.ok(stopped.stdout.includes(`Stopped the map server on port ${port}`), stopped.stdout);
+  await waitFor(() => !pidAlive(serverPid), 8000);
+  assert.equal(fs.existsSync(recordPath), false);
+  await assert.rejects(request(port, { path: '/api/ping', timeout: 1000 }));
+  serverPid = null;
+});
+
+test('open CLI: cold start refuses an unrelated dbplan root on the requested port', async (t) => {
+  const proj = makeProject(t);
+  const other = makeProject(t);
+  const dummy = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ app: 'dbplan', root: fs.realpathSync(other.dir) }));
+  });
+  await new Promise((r) => dummy.listen(0, '127.0.0.1', r));
+  onCleanup(t, () => new Promise((r) => dummy.close(r)));
+  const port = dummy.address().port;
+
+  const res = await runOpen(proj, ['--no-open', '--port', String(port)]);
+  assert.equal(res.status, 1, res.stdout);
+  assert.ok(res.stderr.includes('The server did not start'), res.stderr);
+  assert.ok(!res.stdout.includes('Map running at'), res.stdout);
+  assert.equal(fs.existsSync(path.join(proj.dbplan, '.cache', 'server.json')), false);
+  const ping = await request(port, { path: '/api/ping' });
+  assert.equal(JSON.parse(ping.body).root, fs.realpathSync(other.dir), 'unrelated server was stopped');
+});
+
+test('open CLI: --stop refuses a dbplan response without this map root', async (t) => {
+  const proj = makeProject(t);
+  const dummy = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ app: 'dbplan' }));
+  });
+  await new Promise((r) => dummy.listen(0, '127.0.0.1', r));
+  onCleanup(t, () => new Promise((r) => dummy.close(r)));
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+  onCleanup(t, () => stopProcessTree(sleeper, 'SIGKILL'));
+  const cache = path.join(proj.dbplan, '.cache');
+  const recordPath = path.join(cache, 'server.json');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(recordPath, JSON.stringify({
+    pid: sleeper.pid, port: dummy.address().port, startedAt: new Date().toISOString(),
+  }));
+
+  const res = await runOpen(proj, ['--stop']);
+  assert.equal(res.status, 1, res.stdout);
+  assert.ok(res.stderr.includes("did not identify this map's root"), res.stderr);
+  assert.equal(pidAlive(sleeper.pid), true, 'unrelated process was killed');
+  assert.equal(fs.existsSync(recordPath), true, 'refused stop removed the record');
+  assert.equal((await request(dummy.address().port, { path: '/api/ping' })).status, 200);
 });
 
 /* ---------------------------------------------------------------- lifecycle */
