@@ -175,6 +175,14 @@ test('SKILL.md: body has the hard rules', () => {
   assert.ok(text.includes('--refresh'), 'update path uses --refresh');
 });
 
+test('First-map workflow uses status --prepare in both agent guides', () => {
+  const skill = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf-8');
+  const codex = readFileSync(join(SKILL_DIR, 'agents', 'openai.yaml'), 'utf-8');
+  assert.ok(skill.includes('status.mjs . --prepare'), 'SKILL.md uses the combined first-map command');
+  assert.ok(codex.includes('status.mjs . --prepare'), 'Codex uses the combined first-map command');
+  assert.ok(skill.includes('existing map') && skill.includes('writes nothing'), 'existing maps stay read-only');
+});
+
 test('Codex agent: recent work precedes the single initial build', () => {
   const text = readFileSync(join(SKILL_DIR, 'agents', 'openai.yaml'), 'utf-8');
   const steps = text.split('  Steps:\n')[1].split('\n  Update path:')[0];
@@ -188,7 +196,7 @@ test('Codex agent: recent work precedes the single initial build', () => {
 // Manifests: versions equal, required fields present
 // ---------------------------------------------------------------------------
 
-test('manifests: all at version 0.2.0 with matching name', () => {
+test('manifests: all at version 0.3.1-experimental.1 with matching name', () => {
   const files = [
     join(REPO, '.claude-plugin', 'plugin.json'),
     join(REPO, '.claude-plugin', 'marketplace.json'),
@@ -198,7 +206,7 @@ test('manifests: all at version 0.2.0 with matching name', () => {
   for (const f of files) {
     assert.ok(existsSync(f), `${f} exists`);
     const json = readJson(f);
-    assert.equal(json.version, '0.2.0', `${f} has version 0.2.0`);
+    assert.equal(json.version, '0.3.1-experimental.1', `${f} has version 0.3.1-experimental.1`);
     assert.equal(json.name, 'dbplan', `${f} has name dbplan`);
   }
 });
@@ -459,19 +467,14 @@ create policy "read own" on customers for select using (true);
 
   const scripts = join(skillCopy, 'scripts');
 
-  // status (no map yet)
-  let r = spawnSync(process.execPath, [join(scripts, 'status.mjs'), proj], { encoding: 'utf-8' });
+  // Prepare the first map in one process.
+  let r = spawnSync(process.execPath, [join(scripts, 'status.mjs'), proj, '--prepare'], { encoding: 'utf-8' });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(r.stdout.includes('No map yet'), r.stdout);
-
-  // scan
-  r = spawnSync(process.execPath, [join(scripts, 'scan.mjs'), proj], { encoding: 'utf-8' });
-  assert.equal(r.status, 0, r.stderr);
   assert.ok(r.stdout.includes('2 tables'), r.stdout);
-
-  // describe
-  r = spawnSync(process.execPath, [join(scripts, 'describe.mjs'), proj], { encoding: 'utf-8' });
-  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes('notes.json: created with'), r.stdout);
+  assert.ok(existsSync(join(proj, 'dbplan', '.cache', 'schema.json')), 'schema.json created');
+  assert.ok(existsSync(join(proj, 'dbplan', '.cache', 'worksheet.md')), 'worksheet.md created');
   assert.ok(existsSync(join(proj, 'dbplan', 'notes.json')), 'notes.json created');
 
   // recent, before the first build: neither a plan nor a previous snapshot exists

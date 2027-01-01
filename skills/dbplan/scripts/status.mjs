@@ -2,25 +2,28 @@
 // status.mjs — one or two lines: is there a map, when was it built, how many
 // tables, and have the schema files changed since then.
 //
-// Usage: node status.mjs [root] [--help]
+// Usage: node status.mjs [root] [--prepare] [--help]
 
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listFiles, readSchema } from './lib/files.mjs';
 import { diffSchemas } from './lib/changes.mjs';
-import { quotePath, resolveRoot } from './scan.mjs';
+import { formatNoSchema, formatScanSuccess, quotePath, resolveRoot, runScan } from './scan.mjs';
 
 const SCRIPT_DIR = dirname(realpathSync(fileURLToPath(import.meta.url)));
 
-const HELP = `Usage: node status.mjs [root] [--help]
+const HELP = `Usage: node status.mjs [root] [--prepare] [--help]
 
-Prints one or two lines: whether a map exists, when it was built, how many
-tables it has, and whether the schema files changed since then.
+Prints whether a map exists, when it was built, how many tables it has, and
+whether the schema files changed since then. With --prepare and no existing
+map, also scans and describes in this process. An existing map is only reported
+and never rewritten.
 
 Options:
-  root     project folder (default: the current folder)
-  --help   show this help
+  root       project folder (default: the current folder)
+  --prepare  prepare a first map with status, scan and describe in one process
+  --help     show this help
 `;
 
 // Name-only match for the common source patterns, used to notice NEW source
@@ -98,10 +101,15 @@ export function schemaChangesSince(root, plan) {
 async function main() {
   const argv = process.argv.slice(2);
   let rootArg = null;
+  let prepare = false;
   for (const a of argv) {
     if (a === '--help' || a === '-h') {
       process.stdout.write(HELP);
       return;
+    }
+    if (a === '--prepare') {
+      prepare = true;
+      continue;
     }
     if (a.startsWith('-')) throw new Error(`Unknown option ${a}. Run with --help.`);
     if (rootArg !== null) throw new Error(`Unexpected argument "${a}": only one root folder is allowed.`);
@@ -111,10 +119,22 @@ async function main() {
   const planPath = join(root, 'dbplan', 'plan.json');
   if (!existsSync(planPath)) {
     process.stdout.write(`No map yet for ${root}.\n`);
-    process.stdout.write('NEXT:\n');
-    process.stdout.write(`  - node ${quotePath(join(SCRIPT_DIR, 'scan.mjs'))} ${quotePath(root)}\n`);
-    process.stdout.write(`  - node ${quotePath(join(SCRIPT_DIR, 'describe.mjs'))} ${quotePath(root)}\n`);
-    process.stdout.write(`  - node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}\n`);
+    if (!prepare) {
+      process.stdout.write('NEXT:\n');
+      process.stdout.write(`  - node ${quotePath(join(SCRIPT_DIR, 'scan.mjs'))} ${quotePath(root)}\n`);
+      process.stdout.write(`  - node ${quotePath(join(SCRIPT_DIR, 'describe.mjs'))} ${quotePath(root)}\n`);
+      process.stdout.write(`  - node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}\n`);
+      return;
+    }
+    const { schema, written, codeFiles } = runScan(root);
+    if (!written) {
+      process.stderr.write(formatNoSchema(root, { sourceOption: false }) + '\n');
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(formatScanSuccess(root, schema, codeFiles, false));
+    const { runDescribe } = await import('./describe.mjs');
+    process.stdout.write(runDescribe(root, schema));
     return;
   }
   let plan;

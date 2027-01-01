@@ -36,12 +36,13 @@ tests/  tests/fixtures/  demo/ (Brewline sample project)  docs/
 
 | File | Written by | Content |
 |---|---|---|
-| `.gitignore` | build | `*` |
-| `.cache/schema.json` | scan | Schema (below) |
+| `.gitignore` | scan, status --prepare, build | `*` |
+| `.cache/schema.json` | scan, status --prepare | Schema (below) |
 | `.cache/preview-schema.json` | build | Schema captured by the same build as `plan.json`, used for migration preview |
 | `.cache/live.json` | live | Schema from the real database, `source: "live"` |
 | `.cache/previous.json` | build | schema of the previous build, for changes |
-| `notes.json` | the AI | names, descriptions, areas, journeys (below) |
+| `.cache/worksheet.md` | describe, status --prepare | facts for tables and columns still needing descriptions |
+| `notes.json` | describe, status --prepare, then the AI | names, descriptions, areas, journeys (below) |
 | `recent.json` | the AI | recent work (below) |
 | `plan.json` | build | everything the page needs |
 | `index.html` | build | self-contained page |
@@ -114,6 +115,10 @@ detectDialect(sqlTexts)                  // "postgres" | "mysql" | "sqlite"
 // prisma.mjs / drizzle.mjs
 parsePrisma(files)                       // files: [{ file, text }] -> Schema (dialect from datasource)
 parseDrizzle(files)                      // -> Schema
+// scan.mjs
+runScan(root, options)                   // scans and writes schema.json when tables exist; returns { schema, written, codeFiles }
+// describe.mjs
+runDescribe(root, schema)                // writes notes.json + worksheet from the supplied in-memory schema; returns CLI feedback
 // files.mjs
 listFiles(root)                          // git ls-files when possible, else a walk; skips node_modules, dist, build, .git, vendor, dbplan/
 findSources(root, files)                 // { sql: [ordered files], prisma: [...], drizzle: [...], notes: ["…"] }
@@ -136,6 +141,10 @@ makePlan(schema, { notes, recent, health, drift, changes, meta })
 
 Finding: `{ id, check, severity: "high|medium|low", title, detail, table: id | null, tables: [ids], columns: [], file, line, fix: "ready-to-paste request for the AI" }`. `id` is stable between runs (`check:table:columns`). `tables` lists every table a combined finding concerns (first 8 and "and N more" in the text, all in `fix`); `table` stays the first. Combined findings (one for a whole database, or more than 5 findings of the same check at medium or low merged into one) use the id `check:many:`. High findings are never merged.
 Drift: `{ id, kind: "missing-in-db|missing-in-code|column-missing-in-db|column-missing-in-code|type-differs|nullable-differs|index-missing-in-db|rls-differs|policy-missing-in-db|policy-missing-in-code|policy-differs", table, column, title, detail }`.
+
+## First-map preparation
+
+`node skills/dbplan/scripts/status.mjs <root> --prepare` checks for `dbplan/plan.json`. When it is missing, the same process runs status, `runScan`, and `runDescribe`, passing the in-memory schema directly to `runDescribe`. It writes the same schema, notes, and worksheet as the standalone commands and preserves authored notes. No schema means a nonzero exit with actionable diagnostics and no notes write. When the plan exists, the command only reports status and writes nothing, including when the schema changed; the existing `build.mjs --refresh` and standalone describe update path still applies. Omitting `--prepare` leaves status unchanged.
 
 ## notes.json (written by the AI)
 

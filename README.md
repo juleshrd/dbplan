@@ -8,7 +8,7 @@
 
 Point it at a project and your AI (Claude, Codex or Mistral Vibe) reads the schema files and the code that uses them, then builds an interactive map of the database. Every table and column is named in plain English, and the risky shapes are flagged.
 
-[![Current release](docs/images/badges/version-0.2.0.svg)](CHANGELOG.md)
+[![Current release](docs/images/badges/version-0.3.1-experimental.1.svg)](CHANGELOG.md)
 [![Tests run on Linux and Windows](docs/images/badges/tests.svg)](https://github.com/juleshrd/dbplan/actions/workflows/test.yml)
 [![MIT licensed](docs/images/badges/license.svg)](LICENSE)
 [![Node.js 18 or later](docs/images/badges/node.svg)](https://nodejs.org)

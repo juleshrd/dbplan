@@ -17,7 +17,7 @@ skills/dbplan/
   agents/openai.yaml   how Codex lists the skill
   references/          notes-format.md, writing-guide.md
   scripts/             Node.js, no dependencies; the AI runs these
-    status.mjs     is there a map, and how stale is it
+    status.mjs     map status; --prepare also does a first scan + describe
     scan.mjs       schema files + code usage → .cache/schema.json
     describe.mjs   notes.json + worksheet for the AI to fill in
     build.mjs      validate, health, drift, changes → plan.json + index.html
@@ -65,12 +65,13 @@ cp -r /path/to/dbplan/skills/dbplan ~/.vibe/skills/dbplan
 The scripts also run standalone, which is the quickest way to iterate:
 
 ```bash
-node skills/dbplan/scripts/scan.mjs /path/to/project
-node skills/dbplan/scripts/describe.mjs /path/to/project
+node skills/dbplan/scripts/status.mjs /path/to/project --prepare
 node skills/dbplan/scripts/build.mjs /path/to/project
 node skills/dbplan/scripts/open.mjs /path/to/project
 node skills/dbplan/scripts/report.mjs . --base <git-ref> --head <git-ref> [--json]
 ```
+
+`status.mjs --prepare` combines status, scan, and describe only when no map exists. The no-flag status command and standalone `scan.mjs` and `describe.mjs` commands remain available for manual and existing-map work.
 
 `report.mjs` prints a read-only Markdown comparison by default; `--json` selects machine-readable output. Both refs must exist locally, and the command does not fetch or check them out. See [Migration report](migration-report.md).
 
@@ -123,7 +124,7 @@ Node's built-in runner does the work; there is nothing to install (`npm test` eq
 | `changes.test.mjs` | diffSchemas and gitFacts |
 | `report.test.mjs` | read-only Git snapshots, Markdown and JSON migration reports |
 | `plan.test.mjs` | makePlan, validateNotes, proposeAreas |
-| `pipeline.test.mjs` | end-to-end: scan, describe, build, recent, live, open, status on small temporary projects |
+| `pipeline.test.mjs` | end-to-end: prepare, scan, describe, build, recent, live, open, status on small temporary projects |
 | `realworld.test.mjs` | small Prisma and Drizzle projects through scan.mjs, with exact usage |
 | `query.test.mjs` | every query.mjs command, exact output |
 | `serve.test.mjs` | the map's server: security rules, live reload, the Ask flow through fake AI programs, stopping |

@@ -229,7 +229,7 @@ function usageCountByFile(schema, tableId) {
   return files.size;
 }
 
-function printScan(schema, codeFiles) {
+export function printScan(schema, codeFiles) {
   const out = [];
   const tables = (schema.tables || []).filter((t) => t.kind === 'table' || !t.kind);
   const views = (schema.tables || []).filter((t) => t.kind === 'view' || t.kind === 'materialized_view');
@@ -287,6 +287,30 @@ function printScan(schema, codeFiles) {
   return out.join('\n');
 }
 
+export function formatNoSchema(root, { sourceOption = true } = {}) {
+  return [
+    `No database schema found in ${root}.`,
+    'Looked at:',
+    ...LOOKED_AT.map((p) => `  - ${p}`),
+    sourceOption
+      ? 'Add a migration or schema file, or pass --source <path>.'
+      : 'Add a migration or schema file, then run status.mjs with --prepare again.',
+  ].join('\n');
+}
+
+export function formatScanSuccess(root, schema, codeFiles, includeNext = true) {
+  const out = [
+    printScan(schema, codeFiles),
+    'Wrote dbplan/.cache/schema.json and dbplan/.gitignore',
+  ];
+  if (includeNext) {
+    out.push('NEXT:');
+    out.push(`  - Describe the tables: node ${quotePath(join(SCRIPT_DIR, 'describe.mjs'))} ${quotePath(root)}`);
+    out.push(`  - Build the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}`);
+  }
+  return out.join('\n') + '\n';
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.flags.help) {
@@ -296,20 +320,10 @@ async function main() {
   const root = resolveRoot(args.root);
   const { schema, written, codeFiles } = runScan(root, { source: args.values.source });
   if (!written) {
-    const lines = [
-      `No database schema found in ${root}.`,
-      'Looked at:',
-      ...LOOKED_AT.map((p) => `  - ${p}`),
-      'Add a migration or schema file, or pass --source <path>.',
-    ];
-    process.stderr.write(lines.join('\n') + '\n');
+    process.stderr.write(formatNoSchema(root) + '\n');
     process.exit(1);
   }
-  process.stdout.write(printScan(schema, codeFiles) + '\n');
-  process.stdout.write('Wrote dbplan/.cache/schema.json and dbplan/.gitignore\n');
-  process.stdout.write('NEXT:\n');
-  process.stdout.write(`  - Describe the tables: node ${quotePath(join(SCRIPT_DIR, 'describe.mjs'))} ${quotePath(root)}\n`);
-  process.stdout.write(`  - Build the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}\n`);
+  process.stdout.write(formatScanSuccess(root, schema, codeFiles));
 }
 
 const invokedDirectly = (() => {
