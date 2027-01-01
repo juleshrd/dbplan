@@ -563,6 +563,51 @@ test('compareSchemas: a view without code columns does not flood column drift', 
   assert.deepEqual(compareSchemas(code, live), []);
 });
 
+test('compareSchemas: table ids match case-insensitively but not by bare name', () => {
+  const code = schemaWith([table({ id: 'Orders', name: 'Orders' })]);
+  const live = schemaWith([table({ id: 'orders', name: 'orders' })]);
+  assert.deepEqual(compareSchemas(code, live), []);
+
+  const strictCode = schemaWith([
+    table({ id: 'auth.users', schema: 'auth', name: 'users' }),
+  ]);
+  const strictLive = schemaWith([table({ id: 'users', name: 'users' })]);
+  assert.deepEqual(compareSchemas(strictCode, strictLive).map((d) => d.id), [
+    'missing-in-db:auth.users',
+    'missing-in-code:users',
+  ]);
+});
+
+test('compareSchemas: duplicate table ids keep the first match including external stubs', () => {
+  const code = schemaWith([
+    table({ id: 'Orders', name: 'Orders', columns: [column({ name: 'shared' })] }),
+  ]);
+  const live = schemaWith([
+    table({ id: 'orders', name: 'orders', external: true }),
+    table({ id: 'Orders', name: 'Orders', columns: [column({ name: 'other' })] }),
+  ]);
+  assert.deepEqual(compareSchemas(code, live), []);
+
+  const firstLive = schemaWith([
+    table({ id: 'orders', name: 'orders', columns: [column({ name: 'shared' })] }),
+    table({ id: 'Orders', name: 'Orders', columns: [column({ name: 'other' })] }),
+  ]);
+  assert.deepEqual(compareSchemas(code, firstLive), []);
+});
+
+test('compareSchemas: indexed lookup preserves partition and unread schema suppressions', () => {
+  const code = schemaWith([
+    table({ id: 'Private.Notes', schema: 'Private', name: 'Notes' }),
+    table({ id: 'Parted_Child', name: 'Parted_Child' }),
+    table({ id: 'Orders', name: 'Orders' }),
+  ]);
+  const live = schemaWith([table({ id: 'orders', name: 'orders' })]);
+  live.source = 'live';
+  live.schemasRead = ['public'];
+  live.partitionChildren = ['parted_child'];
+  assert.deepEqual(compareSchemas(code, live), []);
+});
+
 test('compareSchemas: results are sorted by table then kind', () => {
   const code = schemaWith([
     table({ id: 'b', name: 'b', rls: { enabled: true, forced: false } }),

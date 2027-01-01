@@ -12,27 +12,27 @@ instructions: |
   that holds the SKILL.md file for this skill.
 
   Steps:
-  1. Run `node ${CLAUDE_SKILL_DIR}/scripts/status.mjs .` to see whether a map
-     exists and whether the schema changed.
-  2. Run `node ${CLAUDE_SKILL_DIR}/scripts/scan.mjs .` to read the schema and
-     the code that uses the tables.
-  3. Run `node ${CLAUDE_SKILL_DIR}/scripts/describe.mjs .` to create
-     dbplan/notes.json and a worksheet.
-  4. Read references/writing-guide.md and references/notes-format.md.
-  5. Edit dbplan/notes.json: areas, plain names, summaries, column text,
+  1. Run `node ${CLAUDE_SKILL_DIR}/scripts/status.mjs . --prepare`. On a first
+     map this reports status, scans the schema and code, and creates
+     dbplan/notes.json and the worksheet in one process, reusing the in-memory
+     schema and preserving existing notes. With an existing map it only reports
+     status and writes nothing; if the schema changed, use the update path.
+  2. Read references/writing-guide.md and references/notes-format.md.
+  3. Edit dbplan/notes.json: areas, plain names, summaries, column text,
      relation labels, journeys, tour. For big databases work in batches of 40
      tables.
-  6. Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` and fix what it reports.
-  7. Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the facts, then
+  4. Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the facts, then
      write dbplan/recent.json.
-  8. Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` again.
-  9. Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs . --no-open` (outside the
+  5. Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` once and fix what it
+     reports. This build includes the recent work.
+  6. Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs . --no-open` (outside the
      sandbox) and give the user the URL.
-  10. Give a short report: the shape of the data in 3 to 5 lines, high
-      findings always named, never a secret, how to update.
+  7. Give a short report: the shape of the data in 3 to 5 lines, high
+     findings always named, never a secret, how to update.
 
   Update path: `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs . --refresh`, then
-  only what NEXT asks.
+  only what NEXT asks. --prepare never scans or writes for an existing map; use
+  standalone scan.mjs and describe.mjs when that work requires them.
 
   Live database: only when the user explicitly asks to compare with or read
   the real database. Say what will be read (structure only, never rows), ask

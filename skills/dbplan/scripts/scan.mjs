@@ -76,6 +76,8 @@ export function detectCodeHints(codeFiles) {
   let django = false;
   let werkzeug = false;
   let lucia = false;
+  let hashesPasswords = false;
+  let authLibrary = false;
   for (const f of codeFiles) {
     const text = f.text;
     if (!hashLibrary && HASH_LIBRARY_RE.test(text)) hashLibrary = true;
@@ -86,11 +88,13 @@ export function detectCodeHints(codeFiles) {
     if (!django && DJANGO_AUTH_RE.test(text)) django = true;
     if (!werkzeug && WERKZEUG_RE.test(text)) werkzeug = true;
     if (!lucia && LUCIA_RE.test(text)) lucia = true;
+    // next-auth only hashes when the code also calls a hash function.
+    hashesPasswords =
+      hashLibrary || hashCall || betterAuth || supabaseAuth || django || werkzeug || (nextAuth && hashCall);
+    authLibrary = betterAuth || nextAuth || supabaseAuth || django || lucia;
+    // Every flag only changes from false to true, so both results are final.
+    if (hashesPasswords && authLibrary) break;
   }
-  // next-auth only hashes when the code also calls a hash function.
-  const hashesPasswords =
-    hashLibrary || hashCall || betterAuth || supabaseAuth || django || werkzeug || (nextAuth && hashCall);
-  const authLibrary = betterAuth || nextAuth || supabaseAuth || django || lucia;
   return { hashesPasswords, authLibrary };
 }
 
@@ -98,19 +102,51 @@ export function detectCodeHints(codeFiles) {
 export function scanSchema(root, options = {}) {
   const files = Array.isArray(options.files) ? [...options.files] : listFiles(root);
   const { readText } = options;
-  const schema = readSchema(root, { source: options.source, files, readText });
+  const textCache = new Map();
+  const readCachedText = (file) => {
+    if (textCache.has(file)) return textCache.get(file);
+    const text = typeof readText === 'function'
+      ? readText(file)
+      : readFileSync(join(root, file), 'utf-8');
+    // Failed and non-text custom reads stay uncached so every caller sees
+    // the same rejection as it would without this scan-local cache.
+    if (typeof text !== 'string') throw new Error('File did not return text.');
+    textCache.set(file, text);
+    return text;
+  };
+  const schema = readSchema(root, { source: options.source, files, readText: readCachedText });
+  const mapSourceFiles = new Set(
+    (schema.sources || []).filter((s) => s.kind === 'prisma' || s.kind === 'drizzle').map((s) => s.file)
+  );
+
+  // SQL and discovery-only JSON are finished with readSchema. Retain only
+  // code candidates and the ORM sources needed to build usage maps; all
+  // cached values are the original strings, not copies.
+  for (const file of textCache.keys()) {
+    if (!mapSourceFiles.has(file) && !CODE_EXT.has(extname(file).toLowerCase())) {
+      textCache.delete(file);
+    }
+  }
+
   const codeFiles = [];
   for (const f of files) {
     if (!CODE_EXT.has(extname(f).toLowerCase())) continue;
     let text;
     try {
       if (typeof readText === 'function') {
-        text = readText(f);
-        if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_FILE_SIZE) continue;
+        text = readCachedText(f);
+        if (Buffer.byteLength(text, 'utf8') > MAX_FILE_SIZE) {
+          if (!mapSourceFiles.has(f)) textCache.delete(f);
+          continue;
+        }
       } else {
+        // Keep the filesystem type and byte-size checks even on a cache hit.
         const st = statSync(join(root, f));
-        if (!st.isFile() || st.size > MAX_FILE_SIZE) continue;
-        text = readFileSync(join(root, f), 'utf-8');
+        if (!st.isFile() || st.size > MAX_FILE_SIZE) {
+          if (!mapSourceFiles.has(f)) textCache.delete(f);
+          continue;
+        }
+        text = readCachedText(f);
       }
     } catch {
       continue;
@@ -118,7 +154,13 @@ export function scanSchema(root, options = {}) {
     codeFiles.push({ file: f, text });
   }
   schema.codeHints = detectCodeHints(codeFiles);
-  schema.usage = findUsage(schema, codeFiles, ormUsageMaps(root, schema, readText));
+  // codeFiles owns the code strings now; only ORM map inputs remain cached.
+  for (const file of textCache.keys()) {
+    if (!mapSourceFiles.has(file)) textCache.delete(file);
+  }
+  const maps = ormUsageMaps(root, schema, readCachedText);
+  textCache.clear();
+  schema.usage = findUsage(schema, codeFiles, maps);
   finalize(schema);
   return { schema, codeFiles: codeFiles.length };
 }
@@ -187,7 +229,7 @@ function usageCountByFile(schema, tableId) {
   return files.size;
 }
 
-function printScan(schema, codeFiles) {
+export function printScan(schema, codeFiles) {
   const out = [];
   const tables = (schema.tables || []).filter((t) => t.kind === 'table' || !t.kind);
   const views = (schema.tables || []).filter((t) => t.kind === 'view' || t.kind === 'materialized_view');
@@ -245,6 +287,30 @@ function printScan(schema, codeFiles) {
   return out.join('\n');
 }
 
+export function formatNoSchema(root, { sourceOption = true } = {}) {
+  return [
+    `No database schema found in ${root}.`,
+    'Looked at:',
+    ...LOOKED_AT.map((p) => `  - ${p}`),
+    sourceOption
+      ? 'Add a migration or schema file, or pass --source <path>.'
+      : 'Add a migration or schema file, then run status.mjs with --prepare again.',
+  ].join('\n');
+}
+
+export function formatScanSuccess(root, schema, codeFiles, includeNext = true) {
+  const out = [
+    printScan(schema, codeFiles),
+    'Wrote dbplan/.cache/schema.json and dbplan/.gitignore',
+  ];
+  if (includeNext) {
+    out.push('NEXT:');
+    out.push(`  - Describe the tables: node ${quotePath(join(SCRIPT_DIR, 'describe.mjs'))} ${quotePath(root)}`);
+    out.push(`  - Build the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}`);
+  }
+  return out.join('\n') + '\n';
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.flags.help) {
@@ -254,20 +320,10 @@ async function main() {
   const root = resolveRoot(args.root);
   const { schema, written, codeFiles } = runScan(root, { source: args.values.source });
   if (!written) {
-    const lines = [
-      `No database schema found in ${root}.`,
-      'Looked at:',
-      ...LOOKED_AT.map((p) => `  - ${p}`),
-      'Add a migration or schema file, or pass --source <path>.',
-    ];
-    process.stderr.write(lines.join('\n') + '\n');
+    process.stderr.write(formatNoSchema(root) + '\n');
     process.exit(1);
   }
-  process.stdout.write(printScan(schema, codeFiles) + '\n');
-  process.stdout.write('Wrote dbplan/.cache/schema.json and dbplan/.gitignore\n');
-  process.stdout.write('NEXT:\n');
-  process.stdout.write(`  - Describe the tables: node ${quotePath(join(SCRIPT_DIR, 'describe.mjs'))} ${quotePath(root)}\n`);
-  process.stdout.write(`  - Build the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}\n`);
+  process.stdout.write(formatScanSuccess(root, schema, codeFiles));
 }
 
 const invokedDirectly = (() => {

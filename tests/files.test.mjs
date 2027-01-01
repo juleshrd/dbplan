@@ -442,6 +442,120 @@ test('files: numeric ordering of migrations', () => {
   }
 });
 
+test('files: findSources keeps cross-tool SQL precedence and sorting', () => {
+  const files = [
+    'migrations/V2__flyway.sql',
+    'db/migrate/002_db.sql',
+    'migrations/002_d1.sql',
+    'prisma/migrations/20240102_init/migration.sql',
+    'supabase/migrations/002_two.sql',
+    'drizzle/0001_posts.sql',
+    'custom.sql',
+    'migrations/001_one.up.sql',
+    'supabase/migrations/001_one.sql',
+    'drizzle/0000_init.sql',
+    'migrations/001_d1.sql',
+    'db/migrate/001_db.sql',
+    'prisma/migrations/20240101_init/migration.sql',
+    'migrations/R__repeat.sql',
+    'migrations/V1__flyway.sql',
+    'migrations/prisma_003.sql',
+    'migrations/supabase_004.sql',
+    'schema.sql',
+  ];
+  const sources = findSources('/snapshot', files, file =>
+    file === 'custom.sql' ? '-- migrate:up\nselect 1;' : 'select 1;'
+  );
+  assert.deepEqual(sources.sql.map(s => s.file), [
+    'supabase/migrations/001_one.sql',
+    'supabase/migrations/002_two.sql',
+    'prisma/migrations/20240101_init/migration.sql',
+    'prisma/migrations/20240102_init/migration.sql',
+    'drizzle/0000_init.sql',
+    'drizzle/0001_posts.sql',
+    'migrations/001_d1.sql',
+    'migrations/002_d1.sql',
+    'db/migrate/001_db.sql',
+    'db/migrate/002_db.sql',
+    'migrations/prisma_003.sql',
+    'migrations/supabase_004.sql',
+    'migrations/001_one.up.sql',
+    'custom.sql',
+    'migrations/V1__flyway.sql',
+    'migrations/V2__flyway.sql',
+    'migrations/R__repeat.sql',
+  ]);
+  assert.deepEqual(sources.notes, [
+    'Ignoring schema.sql (migrations take priority over full dumps)',
+  ]);
+});
+
+test('files: findSources keeps drizzle journal order with duplicate inputs', () => {
+  const files = [
+    'drizzle/0000_init.sql',
+    'drizzle/0001_posts.sql',
+    'drizzle/0002_extra.sql',
+    'drizzle/0001_posts.sql',
+    'drizzle/meta/_journal.json',
+  ];
+  const snapshot = new Map([
+    ['drizzle/meta/_journal.json', JSON.stringify({
+      entries: [
+        { tag: '0001_posts' },
+        { tag: 'missing' },
+        { tag: '0001_posts' },
+        { tag: '0000_init' },
+      ],
+    })],
+    ['drizzle/0000_init.sql', 'select 1;'],
+    ['drizzle/0001_posts.sql', 'select 1;'],
+    ['drizzle/0002_extra.sql', 'select 1;'],
+  ]);
+  const sources = findSources('/snapshot', files, {
+    readText: file => snapshot.get(file),
+  });
+  assert.deepEqual(sources.sql.map(s => s.file), [
+    'drizzle/0001_posts.sql',
+    'drizzle/0000_init.sql',
+    'drizzle/0002_extra.sql',
+  ]);
+});
+
+test('files: findSources preserves duplicate and snapshot reader behavior', () => {
+  const files = [
+    'prisma/schema.prisma',
+    'prisma/schema.prisma',
+    'src/db/schema.ts',
+    'src/db/schema.ts',
+    'migrations/001_init.sql',
+    'migrations/001_init.sql',
+    'schema.sql',
+    'schema.sql',
+  ];
+  const snapshot = new Map([
+    ['prisma/schema.prisma', 'model User { id Int @id }'],
+    ['src/db/schema.ts', "import { pgTable } from 'drizzle-orm/pg-core'; export const users = pgTable('users', {});"],
+    ['migrations/001_init.sql', 'select 1;'],
+    ['schema.sql', 'select 1;'],
+  ]);
+  const sources = findSources('/snapshot', files, file => snapshot.get(file));
+  assert.deepEqual(sources, {
+    sql: [{ file: 'migrations/001_init.sql', kind: 'sql' }],
+    prisma: [
+      { file: 'prisma/schema.prisma', kind: 'prisma' },
+      { file: 'prisma/schema.prisma', kind: 'prisma' },
+    ],
+    drizzle: [
+      { file: 'src/db/schema.ts', kind: 'drizzle' },
+      { file: 'src/db/schema.ts', kind: 'drizzle' },
+    ],
+    notes: [
+      'Ignoring schema.sql (migrations take priority over full dumps)',
+      'Ignoring schema.sql (migrations take priority over full dumps)',
+    ],
+  });
+});
+
 // ---------------------------------------------------------------------------
 // readSchema tests
 // ---------------------------------------------------------------------------

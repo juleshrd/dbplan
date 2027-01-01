@@ -25,15 +25,14 @@ their app. Trigger words: map, diagram, ERD, schema, "what is in my database",
 
 ## Steps
 
-1. **Status.** Run `node ${CLAUDE_SKILL_DIR}/scripts/status.mjs .` to see
-   whether a map already exists and whether the schema changed since it was
-   built. If the schema changed, go to the update path below.
-2. **Scan.** Run `node ${CLAUDE_SKILL_DIR}/scripts/scan.mjs .` to read the
-   schema (SQL migrations, Prisma, Drizzle) and the code that uses the tables.
-3. **Describe.** Run `node ${CLAUDE_SKILL_DIR}/scripts/describe.mjs .` to
-   create `dbplan/notes.json` and a worksheet at
-   `dbplan/.cache/worksheet.md` listing what still needs a description.
-4. **Read the guide.** Run
+1. **Status and first-map preparation.** Run
+   `node ${CLAUDE_SKILL_DIR}/scripts/status.mjs . --prepare`. When no map exists,
+   this one process reports status, reads the schema and code usage, and creates
+   `dbplan/notes.json` plus `dbplan/.cache/worksheet.md`. It reuses the scanned
+   schema in memory and preserves any notes already written. When a map already
+   exists, it only reports status and writes nothing. If the schema changed, go
+   to the update path below.
+2. **Read the guide.** Run
    `node ${CLAUDE_SKILL_DIR}/scripts/describe.mjs --guide`. It prints the two
    reference files, the same text as `references/writing-guide.md` (how to name
    things in plain language) and `references/notes-format.md` (the exact shape
@@ -41,26 +40,28 @@ their app. Trigger words: map, diagram, ERD, schema, "what is in my database",
    directly can be refused when that folder is outside the project's allowed
    folders, so read them from the script output. You do not need to read
    `dbplan/index.html` or `dbplan/plan.json` to learn the format.
-5. **Write the notes.** Edit `dbplan/notes.json`: areas, plain names,
+3. **Write the notes.** Edit `dbplan/notes.json`: areas, plain names,
    summaries, column text, relation labels, journeys, tour. For big databases
    (more than about 40 tables), work in batches of 40 tables, or use parallel
    helper agents when the tool has them. Every table must land in exactly one
    area.
-6. **Build.** Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` and fix what
-   it reports (lines marked ✗ are errors, ! are warnings). The build's output
-   is how you check that the notes worked: no ✗ lines, and the coverage line
-   shows how many tables and columns are described.
-7. **Recent work.** Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the
-   facts, then write `dbplan/recent.json`. If nothing was asked in this
-   conversation and git shows only an initial commit, write `{ "tasks": [] }`
-   rather than inventing a task.
-8. **Build again.** Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` so the
-   recent work shows on the map.
-9. **Open.** Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs .` to start the
+4. **Recent work.** Run `node ${CLAUDE_SKILL_DIR}/scripts/recent.mjs .` for the
+   facts, then write `dbplan/recent.json`. This reads the scanned schema and,
+   when present, `dbplan/.cache/previous.json`; it does not need
+   `dbplan/plan.json`. On a first map, it reports that no previous map exists.
+   If nothing was asked in this conversation and git shows only an initial
+   commit, write `{ "tasks": [] }` rather than inventing a task.
+5. **Build.** Run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs .` once, after
+   writing the notes and recent work, and fix what it reports (lines marked ✗
+   are errors, ! are warnings). The build validates both files and includes the
+   recent work in the map. Its output is how you check that the notes worked:
+   no ✗ lines, and the coverage line shows how many tables and columns are
+   described.
+6. **Open.** Run `node ${CLAUDE_SKILL_DIR}/scripts/open.mjs .` to start the
    local server and open the map.
-10. **Report.** Give a short report: the shape of the data in 3 to 5 lines, the
-    high-severity findings always named, never a secret, and how to update the
-    map later.
+7. **Report.** Give a short report: the shape of the data in 3 to 5 lines, the
+   high-severity findings always named, never a secret, and how to update the
+   map later.
 
 ## Update path
 
@@ -68,7 +69,10 @@ When the schema changed since the last map, run
 `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs . --refresh`, then do what the
 NEXT lines ask. Also check the coverage line: if columns described is lower
 than columns total, describe the new columns in `dbplan/notes.json` and build
-again. Do not redo work that is already done.
+again. Do not redo work that is already done. `--prepare` never scans or writes
+for an existing map; use the standalone `scan.mjs` and `describe.mjs` commands
+when existing-map work requires them, including when NEXT asks for describe.
+The no-flag `status.mjs` command remains available for a read-only status check.
 
 ## Migration report (optional)
 

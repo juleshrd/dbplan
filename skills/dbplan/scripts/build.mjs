@@ -59,7 +59,7 @@ export function detectEngine(env = process.env) {
 // build (exported for tests)
 // ---------------------------------------------------------------------------
 
-function readJsonFile(path, label, problems) {
+function readJsonFile(path, label, problems, withText = false) {
   let text;
   try {
     text = readFileSync(path, 'utf-8');
@@ -67,11 +67,12 @@ function readJsonFile(path, label, problems) {
     throw new Error(`Cannot read ${label}.`);
   }
   try {
-    return JSON.parse(text);
+    const value = JSON.parse(text);
+    return withText ? { value, text } : value;
   } catch (e) {
     if (problems) {
       problems.push({ level: 'warning', message: `${label} is not valid JSON (${e.message}); ignoring it.` });
-      return null;
+      return withText ? { value: null, text } : null;
     }
     throw new Error(`${label} is not valid JSON: ${e.message}`);
   }
@@ -84,10 +85,14 @@ export function runBuild(root, options = {}) {
   if (!existsSync(schemaPath)) {
     throw new Error(`No schema yet. Run scan first: node ${quotePath(join(SCRIPT_DIR, 'scan.mjs'))} ${quotePath(root)}`);
   }
-  const schema = readJsonFile(schemaPath, 'dbplan/.cache/schema.json');
+  const { value: schema, text: schemaText } = readJsonFile(schemaPath, 'dbplan/.cache/schema.json', null, true);
   if (!schema || typeof schema !== 'object' || !Array.isArray(schema.tables)) {
     throw new Error('dbplan/.cache/schema.json does not look like a schema. Run scan again.');
   }
+
+  // Keep snapshot writes in the existing canonical format. An identical
+  // preview is already this build's schema, so avoid stringifying it again.
+  let schemaJson;
 
   const problems = [];
   const notesPath = join(dbplanDir, 'notes.json');
@@ -161,8 +166,20 @@ export function runBuild(root, options = {}) {
   writeFileSync(planPath, JSON.stringify(plan, null, 2) + '\n');
   const html = renderPage({ plan, assetsDir: ASSETS_DIR });
   writeFileSync(join(dbplanDir, 'index.html'), html);
-  // Preview must use this build's schema, not a later standalone scan.
-  writeFileSync(join(cacheDir, 'preview-schema.json'), JSON.stringify(schema, null, 2) + '\n');
+  // Preview must use this build's schema, not a later standalone scan. Compare
+  // contents rather than mtimes so a changed cache can never leave a stale
+  // baseline behind.
+  const previewPath = join(cacheDir, 'preview-schema.json');
+  let previewText = null;
+  try {
+    previewText = readFileSync(previewPath, 'utf-8');
+  } catch {
+    // A missing or unreadable preview is replaced below.
+  }
+  if (previewText !== schemaText) {
+    if (schemaJson === undefined) schemaJson = JSON.stringify(schema, null, 2) + '\n';
+    writeFileSync(previewPath, schemaJson);
+  }
 
   const copied = [];
   for (const f of ['serve.mjs', 'query.mjs']) {
@@ -201,7 +218,8 @@ export function runBuild(root, options = {}) {
   // first build), so a plain rebuild keeps showing the same changes
   let previousWritten = false;
   if (!previous || (realChange && realChange.length > 0)) {
-    writeFileSync(previousPath, JSON.stringify(schema, null, 2) + '\n');
+    if (schemaJson === undefined) schemaJson = JSON.stringify(schema, null, 2) + '\n';
+    writeFileSync(previousPath, schemaJson);
     previousWritten = true;
   }
 

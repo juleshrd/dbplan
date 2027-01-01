@@ -11,7 +11,9 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { detectEngine } from '../skills/dbplan/scripts/build.mjs';
 import { maskSecrets } from '../skills/dbplan/scripts/describe.mjs';
 import { readEnvFile, redactForPrint } from '../skills/dbplan/scripts/live.mjs';
+import { detectCodeHints, scanSchema } from '../skills/dbplan/scripts/scan.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPTS = join(REPO, 'skills', 'dbplan', 'scripts');
@@ -289,6 +292,79 @@ test('scan: drizzle + sqlite project reads tables and the reference', (t) => {
   const posts = schema.tables.find((x) => x.id === 'posts');
   assert.equal(posts.foreignKeys[0].refTable, 'users');
   assert.deepEqual(posts.foreignKeys[0].columns, ['user_id']);
+});
+
+test('scan: shares successful Drizzle and code reads with a custom reader', (t) => {
+  const dir = newDir(t);
+  const texts = new Map([
+    ['drizzle/schema.ts', DRIZZLE_SCHEMA],
+    ['src/app.ts', "import { users } from '../drizzle/schema';\ndb.select().from(users);\n"],
+  ]);
+  const reads = new Map();
+  const { schema, codeFiles } = scanSchema(dir, {
+    files: [...texts.keys()],
+    readText: (file) => {
+      reads.set(file, (reads.get(file) || 0) + 1);
+      return texts.get(file);
+    },
+  });
+  assert.equal(reads.get('drizzle/schema.ts'), 1);
+  assert.equal(reads.get('src/app.ts'), 1);
+  assert.equal(codeFiles, 2);
+  assert.ok(schema.usage.some((u) => u.table === 'users' && u.how === 'drizzle'));
+});
+
+test('scan: custom reader rejections and the code byte limit are preserved', (t) => {
+  const dir = newDir(t);
+  const large = 'é'.repeat(1024 * 1024);
+  const texts = new Map([
+    ['drizzle/schema.ts', DRIZZLE_SCHEMA],
+    ['src/exact.ts', 'x'.repeat(1024 * 1024)],
+    ['src/large.ts', large],
+  ]);
+  const reads = new Map();
+  const { schema, codeFiles } = scanSchema(dir, {
+    files: [...texts.keys(), 'src/missing.ts'],
+    readText: (file) => {
+      reads.set(file, (reads.get(file) || 0) + 1);
+      return texts.get(file);
+    },
+  });
+  assert.equal(codeFiles, 2, 'exactly 1 MiB is accepted');
+  assert.equal(schema.tables.length, 2);
+  assert.equal(reads.get('src/exact.ts'), 1);
+  assert.equal(reads.get('src/missing.ts'), 2, 'failed reads are not memoized');
+  assert.equal(schema.codeHints.hashesPasswords, false);
+  assert.equal(schema.codeHints.authLibrary, false);
+});
+
+test('detectCodeHints: stops only when both final booleans are true', () => {
+  let reads = 0;
+  const file = (text) => ({
+    get text() {
+      reads++;
+      return text;
+    },
+  });
+  const unused = () => ({
+    get text() {
+      throw new Error('hint scan did not stop');
+    },
+  });
+
+  assert.deepEqual(detectCodeHints([
+    file("import auth from 'lucia';"),
+    file("import bcrypt from 'bcrypt';"),
+    unused(),
+  ]), { hashesPasswords: true, authLibrary: true });
+  assert.equal(reads, 2, 'auth alone must not stop the scan');
+
+  reads = 0;
+  assert.deepEqual(detectCodeHints([
+    file("import auth from 'better-auth';"),
+    unused(),
+  ]), { hashesPasswords: true, authLibrary: true });
+  assert.equal(reads, 1, 'two final true results stop the scan');
 });
 
 // ---------------------------------------------------------------------------
@@ -784,6 +860,117 @@ test('status: no map yet', (t) => {
   assert.equal(r.status, 0, out(r));
   assert.ok(r.stdout.includes('No map yet for'), r.stdout);
   assert.ok(r.stdout.includes('NEXT:'), r.stdout);
+});
+
+test('status --prepare: first map matches separate scan and describe', (t) => {
+  const dir = makeSupabaseProject(t);
+  assert.equal(run('scan.mjs', [dir]).status, 0);
+  assert.equal(run('describe.mjs', [dir]).status, 0);
+  const files = [
+    'dbplan/.gitignore',
+    'dbplan/.cache/schema.json',
+    'dbplan/.cache/worksheet.md',
+    'dbplan/notes.json',
+  ];
+  const expected = new Map(files.map((file) => [file, readFileSync(join(dir, file), 'utf-8')]));
+  rmSync(join(dir, 'dbplan'), { recursive: true, force: true });
+
+  const r = run('status.mjs', [dir, '--prepare']);
+  assert.equal(r.status, 0, out(r));
+  assert.ok(r.stdout.includes('No map yet for'), r.stdout);
+  assert.ok(r.stdout.includes('Schema: postgres, 4 tables'), r.stdout);
+  assert.ok(r.stdout.includes('Wrote dbplan/.cache/schema.json and dbplan/.gitignore'), r.stdout);
+  assert.ok(r.stdout.includes('notes.json: created with'), r.stdout);
+  assert.ok(r.stdout.includes('Worksheet: dbplan/.cache/worksheet.md'), r.stdout);
+  for (const file of files) {
+    assert.equal(readFileSync(join(dir, file), 'utf-8'), expected.get(file), file);
+  }
+});
+
+test('status --prepare: resumes authored notes when no plan exists', (t) => {
+  const dir = makeSupabaseProject(t);
+  assert.equal(run('scan.mjs', [dir]).status, 0);
+  assert.equal(run('describe.mjs', [dir]).status, 0);
+  const notesPath = join(dir, 'dbplan/notes.json');
+  const notes = readJson(notesPath);
+  notes.tables.customers.summary = 'People who buy.';
+  notes.tables.customers.columns.email = 'Their email address';
+  notes.customKey = 'keep me';
+  writeFileSync(notesPath, JSON.stringify(notes, null, 2) + '\n');
+
+  const r = run('status.mjs', [dir, '--prepare']);
+  assert.equal(r.status, 0, out(r));
+  assert.ok(r.stdout.includes('kept everything you wrote'), r.stdout);
+  const after = readJson(notesPath);
+  assert.equal(after.tables.customers.summary, 'People who buy.');
+  assert.equal(after.tables.customers.columns.email, 'Their email address');
+  assert.equal(after.customKey, 'keep me');
+});
+
+test('status --prepare: no schema exits nonzero with diagnostics and no notes', (t) => {
+  const dir = newDir(t);
+  writeFileSync(join(dir, 'README.md'), 'nothing here\n');
+  const r = run('status.mjs', [dir, '--prepare']);
+  assert.equal(r.status, 1);
+  assert.ok(r.stdout.includes('No map yet for'), r.stdout);
+  assert.ok(r.stderr.includes('No database schema found'), r.stderr);
+  assert.ok(r.stderr.includes('Looked at:'), r.stderr);
+  assert.ok(r.stderr.includes('Add a migration or schema file'), r.stderr);
+  assert.ok(r.stderr.includes('--prepare'), r.stderr);
+  assert.equal(existsSync(join(dir, 'dbplan/notes.json')), false);
+  assert.equal(existsSync(join(dir, 'dbplan/.cache/schema.json')), false);
+});
+
+test('status --prepare: an existing unchanged or changed map is never rewritten', (t) => {
+  const dir = makeSupabaseProject(t);
+  const env = cleanEnv();
+  assert.equal(run('scan.mjs', [dir], { env }).status, 0);
+  assert.equal(run('describe.mjs', [dir], { env }).status, 0);
+  assert.equal(run('build.mjs', [dir], { env }).status, 0);
+  const files = [
+    'dbplan/.gitignore',
+    'dbplan/.cache/schema.json',
+    'dbplan/.cache/worksheet.md',
+    'dbplan/notes.json',
+    'dbplan/plan.json',
+    'dbplan/index.html',
+  ];
+  const old = new Date('2000-01-01T00:00:00Z');
+  for (const file of files) utimesSync(join(dir, file), old, old);
+  const snapshot = () => Object.fromEntries(files.map((file) => {
+    const path = join(dir, file);
+    return [file, { text: readFileSync(path, 'utf-8'), mtimeMs: statSync(path).mtimeMs }];
+  }));
+  const before = snapshot();
+
+  let r = run('status.mjs', [dir, '--prepare'], { env });
+  assert.equal(r.status, 0, out(r));
+  assert.ok(r.stdout.includes('Map built'), r.stdout);
+  assert.ok(r.stdout.includes('Schema files unchanged since the map was built.'), r.stdout);
+  assert.deepEqual(snapshot(), before);
+
+  writeFileSync(
+    join(dir, 'supabase/migrations/001_init.sql'),
+    readFileSync(join(dir, 'supabase/migrations/001_init.sql'), 'utf-8') + '\nalter table orders add column note text;\n'
+  );
+  r = run('status.mjs', [dir, '--prepare'], { env });
+  assert.equal(r.status, 0, out(r));
+  assert.ok(r.stdout.includes('Schema files changed since the map was built (1 difference).'), r.stdout);
+  assert.ok(r.stdout.includes('--refresh'), r.stdout);
+  assert.deepEqual(snapshot(), before);
+});
+
+test('status: --prepare retains option and root validation', (t) => {
+  const dir = makeSupabaseProject(t);
+  let r = run('status.mjs', [dir, '--prepare', '--bogus']);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('Unknown option --bogus'), r.stderr);
+  r = run('status.mjs', [dir, newDir(t), '--prepare']);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('only one root folder is allowed'), r.stderr);
+  r = run('status.mjs', ['--help']);
+  assert.equal(r.status, 0, out(r));
+  assert.ok(r.stdout.includes('--prepare'), r.stdout);
 });
 
 test('status: reports the build and notices schema file changes', (t) => {

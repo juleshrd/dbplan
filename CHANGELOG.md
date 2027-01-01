@@ -7,6 +7,14 @@ All notable changes to dbplan are listed here, in plain language. Versions follo
 - Preview draft SQL on the map without executing it or saving the draft. The preview recognizes column additions, drops and renames, and table drops, and warns when some SQL was skipped.
 - Review one changed table at a time, compare column names and types before and after, and inspect existing dependencies and code usage. Jump to related cards without losing the draft, including on narrow screens.
 
+- Keeps the three database views, Search and Health in the header, and groups other actions under Tools.
+- Gives search and schema filtering priority in Tables, with less common filters available on demand.
+
+## 0.3.1-experimental.1 (2027-01-01)
+
+- Adds one-command first-map preparation with `node skills/dbplan/scripts/status.mjs . --prepare`. Existing maps are checked without being rewritten.
+- Reduces the measured local Brewline first-map time from 835 ms to 666 ms, a 20.32% improvement.
+
 ## 0.2.0 (2026-12-31)
 
 - Recognizes some generated RLS migrations built from explicit lists.

@@ -358,20 +358,33 @@ test('every health check id is documented and exists', async () => {
 test('versions agree across manifests, README badge and plan.mjs', () => {
   const pkg = JSON.parse(readText(join(REPO, 'package.json')));
   const claude = JSON.parse(readText(join(REPO, '.claude-plugin/plugin.json')));
+  const marketplace = JSON.parse(readText(join(REPO, '.claude-plugin/marketplace.json')));
   const codex = JSON.parse(readText(join(REPO, '.codex-plugin/plugin.json')));
   const readme = readText(join(REPO, 'README.md'));
 
   const problems = [];
+  const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  if (!semverRe.test(pkg.version)) problems.push(`package.json has invalid semantic version ${pkg.version}`);
   if (pkg.version !== claude.version) problems.push(`package.json (${pkg.version}) != .claude-plugin/plugin.json (${claude.version})`);
+  if (pkg.version !== marketplace.version) problems.push(`package.json (${pkg.version}) != .claude-plugin/marketplace.json (${marketplace.version})`);
   if (pkg.version !== codex.version) problems.push(`package.json (${pkg.version}) != .codex-plugin/plugin.json (${codex.version})`);
 
-  // README badge: the local file docs/images/badges/version-X.Y.Z.svg
-  const badgeRe = /version-(\d+\.\d+\.\d+)\.svg/;
+  // The current-release badge must include the full semantic version,
+  // including any prerelease suffix, in both its filename and SVG label.
+  const badgeRe = /\[!\[Current release\]\(docs\/images\/badges\/(version-[^)]+\.svg)\)\]\(CHANGELOG\.md\)/;
   const badge = readme.match(badgeRe);
+  const expectedBadge = `version-${pkg.version}.svg`;
   if (!badge) {
-    problems.push('README.md has no version badge');
-  } else if (badge[1] !== pkg.version) {
-    problems.push(`README badge (${badge[1]}) != package.json (${pkg.version})`);
+    problems.push('README.md has no current-release version badge');
+  } else if (badge[1] !== expectedBadge) {
+    problems.push(`README badge (${badge[1]}) != ${expectedBadge}`);
+  }
+  const badgePath = join(REPO, 'docs', 'images', 'badges', expectedBadge);
+  if (existsSync(badgePath)) {
+    const svg = readText(badgePath);
+    if (!svg.includes(`aria-label="version: ${pkg.version}"`) || !svg.includes(`<title>version: ${pkg.version}</title>`)) {
+      problems.push(`${expectedBadge} label != package.json (${pkg.version})`);
+    }
   }
 
   // DBPLAN_VERSION in plan.mjs must agree too

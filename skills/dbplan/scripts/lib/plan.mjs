@@ -6,7 +6,7 @@ import { basename } from 'node:path';
 import { findTable, findColumn, sameName } from './model.mjs';
 import { isBookkeepingTable, normalizeType } from './drift.mjs';
 
-export const DBPLAN_VERSION = '0.3.0';
+export const DBPLAN_VERSION = '0.3.1-experimental.1';
 
 // ---------------------------------------------------------------------------
 // small text helpers
@@ -278,7 +278,15 @@ export function makePlan(schema, options = {}) {
 
   // inferred relations: a "customer_id"/"customerId" column whose type matches
   // the primary key of the one table named customer/customers, with no real
-  // foreign key on the column
+  // foreign key on the column. Index internal tables by singular name once;
+  // source exclusion and ambiguity are still decided for each column below.
+  const tablesBySingularName = new Map();
+  for (const t of tables) {
+    if (t.external) continue;
+    const name = singularize(String(t.name ?? '').toLowerCase());
+    if (!tablesBySingularName.has(name)) tablesBySingularName.set(name, []);
+    tablesBySingularName.get(name).push(t);
+  }
   for (const t of tables) {
     if (t.kind === 'view' || t.kind === 'materialized_view' || t.external) continue;
     const covered = fkCovered.get(t.id) || new Set();
@@ -289,11 +297,17 @@ export function makePlan(schema, options = {}) {
       if (!m) continue;
       const base = singularize(m[1].toLowerCase());
       if (!base || base === 'id') continue;
-      const candidates = tables.filter(
-        (x) => !x.external && x.id !== t.id && singularize(String(x.name ?? '').toLowerCase()) === base
-      );
-      if (candidates.length !== 1) continue;
-      const target = candidates[0];
+      const candidates = tablesBySingularName.get(base) || [];
+      let target = null;
+      for (const x of candidates) {
+        if (x.id === t.id) continue;
+        if (target) {
+          target = null;
+          break;
+        }
+        target = x;
+      }
+      if (!target) continue;
       if ((target.primaryKey || []).length !== 1) continue;
       const pkCol = findColumn(target, target.primaryKey[0]);
       if (!pkCol) continue;
@@ -346,16 +360,45 @@ export function makePlan(schema, options = {}) {
   }
 
   const usageByTable = new Map();
+  const usageIndexByTable = new Map();
   for (const u of schema.usage || []) {
     if (!u || !u.table) continue;
     const t = lookup(u.table);
     if (!t) continue;
-    if (!usageByTable.has(t.id)) usageByTable.set(t.id, []);
-    const list = usageByTable.get(t.id);
-    const entry = { file: u.file, line: u.line, op: u.op, how: u.how };
-    if (!list.some((x) => x.file === entry.file && x.line === entry.line && x.op === entry.op && x.how === entry.how)) {
-      list.push(entry);
+    if (!usageByTable.has(t.id)) {
+      usageByTable.set(t.id, []);
+      usageIndexByTable.set(t.id, new Map());
     }
+    const list = usageByTable.get(t.id);
+    const index = usageIndexByTable.get(t.id);
+    const entry = { file: u.file, line: u.line, op: u.op, how: u.how };
+    const values = [entry.file, entry.line, entry.op, entry.how];
+    // Map keys use SameValueZero, which matches === except for NaN. An entry
+    // containing NaN could never deduplicate under the old === comparison.
+    if (values.some((value) => Number.isNaN(value))) {
+      list.push(entry);
+      continue;
+    }
+    let node = index;
+    let duplicate = false;
+    for (let i = 0; i < values.length; i++) {
+      const value = values[i];
+      if (i === values.length - 1) {
+        if (node.has(value)) {
+          duplicate = true;
+          break;
+        }
+        node.set(value, true);
+      } else {
+        let next = node.get(value);
+        if (next === undefined) {
+          next = new Map();
+          node.set(value, next);
+        }
+        node = next;
+      }
+    }
+    if (!duplicate) list.push(entry);
   }
 
   // plan tables

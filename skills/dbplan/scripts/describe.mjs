@@ -289,6 +289,42 @@ function readJsonFile(path, label) {
   }
 }
 
+// Writes notes and the worksheet from the supplied in-memory schema and
+// returns the same feedback as the standalone command.
+export function runDescribe(root, schema) {
+  const notesPath = join(root, 'dbplan', 'notes.json');
+  const existed = existsSync(notesPath);
+  const notes = existed ? readJsonFile(notesPath, 'dbplan/notes.json') : null;
+
+  const result = updateNotes(schema, notes, basename(root));
+  mkdirSync(join(root, 'dbplan', '.cache'), { recursive: true });
+  writeFileSync(notesPath, JSON.stringify(result.notes, null, 2) + '\n');
+  const worksheet = buildWorksheet(schema, result.notes, root);
+  writeFileSync(join(root, 'dbplan', '.cache', 'worksheet.md'), worksheet);
+
+  const out = [];
+  if (result.created) {
+    out.push(`notes.json: created with ${result.notes.areas.length} proposed area${result.notes.areas.length === 1 ? '' : 's'}, ${result.addedTables.length} tables.`);
+  } else {
+    const parts = ['kept everything you wrote'];
+    if (result.addedTables.length) parts.push(`added ${result.addedTables.length} table${result.addedTables.length === 1 ? '' : 's'}`);
+    if (result.addedColumns.length) parts.push(`${result.addedColumns.length} column${result.addedColumns.length === 1 ? '' : 's'}`);
+    let line = `notes.json: ${parts.join(', ')}`;
+    if (result.droppedTables.length) line += `; dropped removed table${result.droppedTables.length === 1 ? '' : 's'} ${result.droppedTables.join(', ')}`;
+    if (result.droppedColumns.length) line += `; dropped ${result.droppedColumns.length} column entr${result.droppedColumns.length === 1 ? 'y' : 'ies'} for removed columns`;
+    out.push(line + '.');
+  }
+  const remaining = (schema.tables || []).filter((t) => {
+    const e = result.notes.tables[t.id];
+    return t && !isBookkeepingTable(t.id ?? t.name) && (!e || !String(e.summary || '').trim());
+  }).length;
+  out.push(`Worksheet: dbplan/.cache/worksheet.md (${remaining} table${remaining === 1 ? '' : 's'} still to describe)`);
+  out.push('NEXT:');
+  out.push('  - Fill in the summaries and column text in dbplan/notes.json (facts are in dbplan/.cache/worksheet.md)');
+  out.push(`  - Then build the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}`);
+  return out.join('\n') + '\n';
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   let rootArg = null;
@@ -323,37 +359,7 @@ async function main() {
     throw new Error(`No schema yet. Run scan first: node ${quotePath(join(SCRIPT_DIR, 'scan.mjs'))} ${quotePath(root)}`);
   }
   const schema = readJsonFile(schemaPath, 'dbplan/.cache/schema.json');
-  const notesPath = join(root, 'dbplan', 'notes.json');
-  const existed = existsSync(notesPath);
-  const notes = existed ? readJsonFile(notesPath, 'dbplan/notes.json') : null;
-
-  const result = updateNotes(schema, notes, basename(root));
-  mkdirSync(join(root, 'dbplan', '.cache'), { recursive: true });
-  writeFileSync(notesPath, JSON.stringify(result.notes, null, 2) + '\n');
-  const worksheet = buildWorksheet(schema, result.notes, root);
-  writeFileSync(join(root, 'dbplan', '.cache', 'worksheet.md'), worksheet);
-
-  const out = [];
-  if (result.created) {
-    out.push(`notes.json: created with ${result.notes.areas.length} proposed area${result.notes.areas.length === 1 ? '' : 's'}, ${result.addedTables.length} tables.`);
-  } else {
-    const parts = ['kept everything you wrote'];
-    if (result.addedTables.length) parts.push(`added ${result.addedTables.length} table${result.addedTables.length === 1 ? '' : 's'}`);
-    if (result.addedColumns.length) parts.push(`${result.addedColumns.length} column${result.addedColumns.length === 1 ? '' : 's'}`);
-    let line = `notes.json: ${parts.join(', ')}`;
-    if (result.droppedTables.length) line += `; dropped removed table${result.droppedTables.length === 1 ? '' : 's'} ${result.droppedTables.join(', ')}`;
-    if (result.droppedColumns.length) line += `; dropped ${result.droppedColumns.length} column entr${result.droppedColumns.length === 1 ? 'y' : 'ies'} for removed columns`;
-    out.push(line + '.');
-  }
-  const remaining = (schema.tables || []).filter((t) => {
-    const e = result.notes.tables[t.id];
-    return t && !isBookkeepingTable(t.id ?? t.name) && (!e || !String(e.summary || '').trim());
-  }).length;
-  out.push(`Worksheet: dbplan/.cache/worksheet.md (${remaining} table${remaining === 1 ? '' : 's'} still to describe)`);
-  out.push('NEXT:');
-  out.push('  - Fill in the summaries and column text in dbplan/notes.json (facts are in dbplan/.cache/worksheet.md)');
-  out.push(`  - Then build the map: node ${quotePath(join(SCRIPT_DIR, 'build.mjs'))} ${quotePath(root)}`);
-  process.stdout.write(out.join('\n') + '\n');
+  process.stdout.write(runDescribe(root, schema));
 }
 
 const invokedDirectly = (() => {

@@ -612,6 +612,107 @@ await knex('users').insert({ name: 'Alice' });
   assert.equal(usage[0].op, 'write');
 });
 
+test('usage: qualified and ambiguous names preserve matching and result order', () => {
+  const schema = makeSchema([
+    { name: 'auth_users', id: 'auth.users' },
+    { name: 'public_users', id: 'public.users' },
+  ]);
+  const prismaModels = new Map([
+    ['AuthUser', 'auth.users'],
+    ['PublicUser', 'public.users'],
+  ]);
+  const drizzleTables = new Map([
+    ['authUsers', 'auth.users'],
+    ['publicUsers', 'public.users'],
+  ]);
+  const files = [
+    {
+      file: 'src/qualified.ts',
+      text: `
+const qualifiedSql = await db.query("SELECT * FROM public.users");
+const bareSql = await db.query("SELECT * FROM users");
+await supabase.from('public.users').select('*');
+await supabase.from('users').select('*');
+await prisma.authUser.findMany();
+await prisma.publicUser.findMany();
+await db.query.publicUsers.findMany();
+await db.query.authUsers.findMany();
+await knex('public.users').select('*');
+await knex('users').select('*');
+`,
+    },
+    {
+      file: 'src/second.ts',
+      text: `const rows = await db.query("SELECT * FROM auth.users");`,
+    },
+  ];
+
+  const usage = findUsage(schema, files, { prismaModels, drizzleTables });
+  assert.deepEqual(usage.map(u => [u.file, u.how, u.table]), [
+    ['src/qualified.ts', 'sql', 'public.users'],
+    ['src/qualified.ts', 'sql', 'auth.users'],
+    ['src/qualified.ts', 'supabase', 'public.users'],
+    ['src/qualified.ts', 'supabase', 'auth.users'],
+    ['src/qualified.ts', 'prisma', 'auth.users'],
+    ['src/qualified.ts', 'prisma', 'public.users'],
+    ['src/qualified.ts', 'drizzle', 'auth.users'],
+    ['src/qualified.ts', 'drizzle', 'public.users'],
+    ['src/qualified.ts', 'knex', 'public.users'],
+    ['src/qualified.ts', 'knex', 'auth.users'],
+    ['src/second.ts', 'sql', 'auth.users'],
+  ]);
+});
+
+test('usage: ORM relation targets keep their qualified table ids', () => {
+  const schema = makeSchema([
+    { name: 'auth_users', id: 'auth.users' },
+    { name: 'public_users', id: 'public.users' },
+    { name: 'auth_posts', id: 'auth.posts' },
+    { name: 'public_posts', id: 'public.posts' },
+  ]);
+  const prismaModels = new Map([
+    ['AuthUser', 'auth.users'],
+    ['PublicUser', 'public.users'],
+    ['AuthPost', 'auth.posts'],
+    ['PublicPost', 'public.posts'],
+  ]);
+  const prismaRelations = new Map([
+    ['AuthUser.posts', 'auth.posts'],
+    ['AuthUser.publicPosts', 'public.posts'],
+  ]);
+  const drizzleTables = new Map([
+    ['authUsers', 'auth.users'],
+    ['authPosts', 'auth.posts'],
+    ['publicPosts', 'public.posts'],
+  ]);
+  const drizzleRelations = new Map([
+    ['authUsers.posts', { table: 'auth.posts', var: 'authPosts' }],
+    ['authUsers.publicPosts', { table: 'public.posts', var: 'publicPosts' }],
+  ]);
+  const files = [{
+    file: 'src/relations.ts',
+    text: `
+await prisma.authUser.findMany({ include: { posts: true, publicPosts: true } });
+await db.query.authUsers.findMany({ with: { posts: true, publicPosts: true } });
+`,
+  }];
+
+  const usage = findUsage(schema, files, {
+    prismaModels,
+    prismaRelations,
+    drizzleTables,
+    drizzleRelations,
+  });
+  assert.deepEqual(usage.map(u => [u.how, u.table]), [
+    ['prisma', 'auth.users'],
+    ['prisma', 'auth.posts'],
+    ['prisma', 'public.posts'],
+    ['drizzle', 'auth.users'],
+    ['drizzle', 'auth.posts'],
+    ['drizzle', 'public.posts'],
+  ]);
+});
+
 // ---------------------------------------------------------------------------
 // File skipping
 // ---------------------------------------------------------------------------

@@ -4,18 +4,28 @@ dbplan divides the job between plain Node scripts and whichever AI hosts them (C
 
 ```mermaid
 flowchart TD
-    status["status: is there a map already?"] -->|no| scan
-    status -->|yes| refresh["build --refresh: re-scan, then build"]
-    scan["scan: schema files + code usage"] --> describe["describe: notes.json + worksheet"]
-    describe --> agent["The AI writes the notes<br/>areas, names, summaries, column text"]
-    agent --> build["build: validate, health, drift, changes<br/>plan.json + index.html"]
-    build --> recent["recent: facts for the AI<br/>then the AI writes recent.json"]
-    recent --> rebuild["build again"]
-    rebuild --> open["open: serve the map and show it"]
+    status["status --prepare: first map or existing status"] -->|no map| prepare["scan + describe in one process<br/>notes.json + worksheet"]
+    status -->|existing map| refresh["build --refresh: re-scan, then build"]
+    prepare --> agent["The AI writes the notes<br/>areas, names, summaries, column text"]
+    agent --> recent["recent: facts for the AI<br/>then the AI writes recent.json"]
+    recent --> build["build: validate, health, drift, changes<br/>plan.json + index.html"]
+    build --> open["open: serve the map and show it"]
     refresh --> build
 ```
 
 ## 1. Scan
+
+`status.mjs <root> --prepare` is the opt-in first-map path. If `dbplan/plan.json`
+is missing, one Node process reports status, runs the scan, and creates the notes
+and worksheet. It passes the scan's in-memory schema directly to the describe
+logic, without reading or parsing `schema.json` again, and writes the same files
+as the separate commands. Existing authored notes are preserved. If no schema is
+found, it exits nonzero with the scan diagnostics before creating notes.
+
+If a plan already exists, `--prepare` only prints status and writes nothing,
+whether the schema is unchanged or changed. The standalone `status.mjs`,
+`scan.mjs`, and `describe.mjs` commands retain their existing behavior for manual
+and existing-map work.
 
 `scan.mjs` lists the project's files (with `git ls-files` when possible, so your `.gitignore` is respected, otherwise by walking the folder and skipping `node_modules`, `dist`, `.git` and similar). It then finds the schema sources:
 
@@ -72,7 +82,7 @@ Layout happens in the browser via [ELK](https://eclipse.dev/elk/), which keeps b
 
 ## 4. Recent work
 
-`recent.mjs` lists the facts: schema changes since the previous map, uncommitted changes, and commits from the last 14 days (max 20) that touch schema files or files that use tables. It uses read-only git commands and works without git. The AI turns these facts into `dbplan/recent.json`: the request, a summary of the work, and a note per changed table. Then `build.mjs` runs again so the recent work shows on the map.
+`recent.mjs` lists the facts: schema changes since the previous map, uncommitted changes, and commits from the last 14 days (max 20) that touch schema files or files that use tables. It uses read-only git commands and works without git. The AI turns these facts into `dbplan/recent.json`: the request, a summary of the work, and a note per changed table. On a first map, this happens before the single `build.mjs` invocation, which includes the recent work. After an update's refresh build, follow its NEXT directions if it asks for recent work and another build.
 
 ## 5. Showing it
 
@@ -82,7 +92,7 @@ The server listens on `127.0.0.1` only, on port 4388 or the next free one. It wa
 
 ## Updates
 
-An update runs `build.mjs --refresh`: the schema is re-scanned and diffed against the previous scan. `describe.mjs` preserves every description already written and adds entries only for what is new, so the AI describes just the new or changed tables and the update stays cheap.
+An update runs `build.mjs --refresh`: the schema is re-scanned and diffed against the previous scan. Follow its NEXT lines and run `describe.mjs` separately when new or changed tables need descriptions. `describe.mjs` preserves every description already written and adds entries only for what is new, so the AI describes just the new or changed tables and the update stays cheap. `status.mjs --prepare` does not replace these update steps for an existing map.
 
 A rebuild with an unchanged schema keeps showing the same changes, so rebuilding doesn't erase them.
 

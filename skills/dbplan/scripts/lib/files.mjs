@@ -108,57 +108,111 @@ export function findSources(root, files, options = {}) {
   const prisma = [];
   const drizzle = [];
 
-  const fileSet = new Set(files);
+  const prismaMigrations = [];
+  const drizzleSqlDir = [];
+  let drizzleJournal;
+  const supabaseMigrations = [];
+  const supabaseSchemas = [];
+  const d1Migrations = [];
+  const dbMigrate = [];
+  const genericMigrations = [];
+  const golangUp = [];
+  let hasGolangDown = false;
+  const dbmateGoose = [];
+  const flywayVersioned = [];
+  const flywayRepeatable = [];
+  const sqlCandidates = [];
+  const dumpCandidates = [];
+  const codeFiles = [];
 
-  // --- Prisma ---
-  const prismaFiles = files.filter(f =>
-    f === 'prisma/schema.prisma' ||
-    /^prisma\/schema\/[^/]+\.prisma$/.test(f) ||
-    /\.prisma$/.test(f) && !f.includes('node_modules')
-  );
-  for (const f of prismaFiles) {
-    prisma.push({ file: f, kind: 'prisma' });
+  // Classify paths in one pass. Only candidates that need their contents read
+  // are swept again below.
+  for (const f of files) {
+    if (/\.prisma$/.test(f) && !f.includes('node_modules')) {
+      prisma.push({ file: f, kind: 'prisma' });
+    }
+    if (f === 'drizzle/meta/_journal.json' && drizzleJournal === undefined) {
+      drizzleJournal = f;
+    }
+
+    const isSql = /\.sql$/.test(f);
+    // Flyway's expressions are case-insensitive, unlike the other SQL checks.
+    if (isSql || /\.sql$/i.test(f)) {
+      if (/\/V\d+(__|_).*\.sql$/i.test(f) || /^V\d+(__|_).*\.sql$/i.test(f)) {
+        flywayVersioned.push(f);
+      }
+      if (/\/R(__|_).*\.sql$/i.test(f) || /^R(__|_).*\.sql$/i.test(f)) {
+        flywayRepeatable.push(f);
+      }
+    }
+
+    if (isSql) {
+      sqlCandidates.push(f);
+
+      if (/^prisma\/migrations\/[^/]+\/migration\.sql$/.test(f)) {
+        prismaMigrations.push(f);
+      }
+      if (/^drizzle\/[^/]+\.sql$/.test(f)) {
+        drizzleSqlDir.push(f);
+      }
+      if (/^supabase\/migrations\/[^/]+\.sql$/.test(f)) {
+        supabaseMigrations.push(f);
+      }
+      if (/^supabase\/schemas\/[^/]+\.sql$/.test(f)) {
+        supabaseSchemas.push(f);
+      }
+
+      if (/^migrations\/[^/]+\.sql$/.test(f)) {
+        const down = /\.down\.sql$/.test(f);
+        const up = /\.up\.sql$/.test(f);
+        const flyway = /^[VR]\d*__/i.test(basename(f));
+        if (!down && !up && !flyway) {
+          // These two lists partition the same candidates: D1 excludes paths
+          // mentioning Prisma or Supabase, and the generic list takes the rest.
+          if (!f.includes('prisma') && !f.includes('supabase')) {
+            d1Migrations.push(f);
+          } else {
+            genericMigrations.push(f);
+          }
+        }
+      }
+
+      if (/^db\/migrate\/[^/]+\.sql$/.test(f) &&
+          !/\.down\.sql$/.test(f) &&
+          !/^[VR]\d*__/i.test(basename(f))) {
+        dbMigrate.push(f);
+      }
+      if (/\.up\.sql$/.test(f) && !f.includes('node_modules')) {
+        golangUp.push(f);
+      }
+      if (/\.down\.sql$/.test(f)) {
+        hasGolangDown = true;
+      }
+      if (/(^|\/)(schema|structure|dump|init)\.sql$/.test(f)) {
+        dumpCandidates.push(f);
+      }
+    }
+
+    if (/\.(ts|js|mts|cts)$/.test(f) &&
+        !f.includes('node_modules') &&
+        !f.includes('.test.') &&
+        !f.includes('.spec.')) {
+      codeFiles.push(f);
+    }
   }
 
-  // Prisma migrations
-  const prismaMigrations = files.filter(f =>
-    /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(f)
-  );
-  // Sort by directory name (timestamp order)
+  // Prisma migrations sort by directory name (timestamp order).
   prismaMigrations.sort((a, b) => {
     const dirA = a.split('/')[2];
     const dirB = b.split('/')[2];
     return dirA.localeCompare(dirB);
   });
 
-  // --- Drizzle ---
-  const drizzleSchemaFiles = files.filter(f =>
-    /\.(ts|js)$/.test(f) &&
-    (f.includes('drizzle') || f.includes('schema')) &&
-    !f.includes('node_modules') &&
-    !f.includes('.test.') &&
-    !f.includes('.spec.') &&
-    (f.text === undefined) // we'll read these later
-  );
-  // Also look for drizzle.config
-  const drizzleConfig = files.filter(f =>
-    /drizzle\.config\.(ts|js)$/.test(f)
-  );
-
-  // Drizzle SQL migrations: drizzle/*.sql with meta/_journal.json
-  const drizzleSqlDir = files.filter(f => /^drizzle\/[^/]+\.sql$/.test(f));
-  const drizzleJournal = files.find(f => f === 'drizzle/meta/_journal.json');
+  supabaseMigrations.sort(numericCompare);
+  supabaseSchemas.sort();
 
   // --- SQL sources ---
   const sqlFiles = [];
-
-  // Supabase migrations
-  const supabaseMigrations = files.filter(f => /^supabase\/migrations\/[^/]+\.sql$/.test(f));
-  supabaseMigrations.sort(numericCompare);
-
-  // Supabase schemas (only if no migrations)
-  const supabaseSchemas = files.filter(f => /^supabase\/schemas\/[^/]+\.sql$/.test(f));
-  supabaseSchemas.sort();
 
   if (supabaseMigrations.length > 0) {
     sqlFiles.push(...supabaseMigrations);
@@ -167,28 +221,38 @@ export function findSources(root, files, options = {}) {
     notes.push('Using supabase/schemas/ (no migrations folder found)');
   }
 
-  // Prisma migrations
   if (prismaMigrations.length > 0) {
     sqlFiles.push(...prismaMigrations);
   }
 
-  // Drizzle SQL migrations
+  // Drizzle SQL migrations: drizzle/*.sql with meta/_journal.json
   if (drizzleSqlDir.length > 0) {
     if (drizzleJournal) {
-      // Order by journal
+      // Order by journal, retaining the first path match for each entry.
       try {
         const journalText = readProjectText(root, drizzleJournal, readText);
         const journal = JSON.parse(journalText);
         if (journal.entries && Array.isArray(journal.entries)) {
+          const drizzleSqlByPath = new Map();
+          for (const f of drizzleSqlDir) {
+            if (!drizzleSqlByPath.has(f)) drizzleSqlByPath.set(f, f);
+          }
           const ordered = [];
+          const orderedSet = new Set();
           for (const entry of journal.entries) {
             const tag = entry.tag || '';
-            const match = drizzleSqlDir.find(f => f === `drizzle/${tag}.sql`);
-            if (match) ordered.push(match);
+            const match = drizzleSqlByPath.get(`drizzle/${tag}.sql`);
+            if (match) {
+              ordered.push(match);
+              orderedSet.add(match);
+            }
           }
-          // Add any not in journal
+          // Add any not in journal.
           for (const f of drizzleSqlDir) {
-            if (!ordered.includes(f)) ordered.push(f);
+            if (!orderedSet.has(f)) {
+              ordered.push(f);
+              orderedSet.add(f);
+            }
           }
           sqlFiles.push(...ordered);
         } else {
@@ -202,60 +266,31 @@ export function findSources(root, files, options = {}) {
     }
   }
 
-  // D1 migrations
-  // D1 migrations (exclude golang-migrate .down.sql, .up.sql, and Flyway files)
-  const d1Migrations = files.filter(f =>
-    /^migrations\/[^/]+\.sql$/.test(f) &&
-    !f.includes('prisma') &&
-    !f.includes('supabase') &&
-    !/\.down\.sql$/.test(f) &&
-    !/\.up\.sql$/.test(f) &&
-    !/^[VR]\d*__/i.test(basename(f))
-  );
   d1Migrations.sort(numericCompare);
-
-  // db/migrate
-  const dbMigrate = files.filter(f =>
-    /^db\/migrate\/[^/]+\.sql$/.test(f) &&
-    !/\.down\.sql$/.test(f) &&
-    !/^[VR]\d*__/i.test(basename(f))
-  );
   dbMigrate.sort(numericCompare);
-
-  // Generic migrations/ (not supabase, not prisma, not D1, not golang-migrate, not Flyway)
-  const genericMigrations = files.filter(f =>
-    /^migrations\/[^/]+\.sql$/.test(f) &&
-    !d1Migrations.includes(f) &&
-    !/\.down\.sql$/.test(f) &&
-    !/\.up\.sql$/.test(f) &&
-    !/^[VR]\d*__/i.test(basename(f))
-  );
   genericMigrations.sort(numericCompare);
-
-  // golang-migrate: *.up.sql only
-  const golangUp = files.filter(f => /\.up\.sql$/.test(f) && !f.includes('node_modules'));
   golangUp.sort(numericCompare);
-  const golangDown = files.filter(f => /\.down\.sql$/.test(f));
-  if (golangUp.length > 0 && golangDown.length > 0) {
+  if (golangUp.length > 0 && hasGolangDown) {
     notes.push('Ignoring *.down.sql files (golang-migrate down migrations)');
   }
 
   // dbmate / goose: files with migrate:up or +goose Up markers
-  const dbmateGoose = files.filter(f => {
-    if (!/\.sql$/.test(f)) return false;
-    if (sqlFiles.includes(f) || golangUp.includes(f)) return false;
+  const sqlFileSet = new Set(sqlFiles);
+  const golangUpSet = new Set(golangUp);
+  for (const f of sqlCandidates) {
+    if (sqlFileSet.has(f) || golangUpSet.has(f)) continue;
     try {
       const text = readProjectText(root, f, readText);
-      return /--\s*migrate:up\b/i.test(text) || /--\s*\+goose\s+Up\b/i.test(text);
+      if (/--\s*migrate:up\b/i.test(text) || /--\s*\+goose\s+Up\b/i.test(text)) {
+        dbmateGoose.push(f);
+      }
     } catch {
-      return false;
+      // Skip unreadable files.
     }
-  });
+  }
   dbmateGoose.sort(numericCompare);
 
-  // Flyway: V1__x.sql (numeric version order), then R__ (repeatable)
-  const flywayVersioned = files.filter(f => /\/V\d+(__|_).*\.sql$/i.test(f) || /^V\d+(__|_).*\.sql$/i.test(f));
-  const flywayRepeatable = files.filter(f => /\/R(__|_).*\.sql$/i.test(f) || /^R(__|_).*\.sql$/i.test(f));
+  // Flyway: V1__x.sql (numeric version order), then R__ (repeatable).
   flywayVersioned.sort((a, b) => {
     const va = parseFlywayVersion(a);
     const vb = parseFlywayVersion(b);
@@ -264,16 +299,18 @@ export function findSources(root, files, options = {}) {
   flywayRepeatable.sort();
 
   // Full dumps: db/schema.sql, schema.sql, structure.sql, dump.sql, init.sql
-  const dumps = files.filter(f =>
-    /(^|\/)(schema|structure|dump|init)\.sql$/.test(f) &&
-    !sqlFiles.includes(f) &&
-    !golangUp.includes(f) &&
-    !dbmateGoose.includes(f) &&
-    !flywayVersioned.includes(f) &&
-    !flywayRepeatable.includes(f)
+  const dbmateGooseSet = new Set(dbmateGoose);
+  const flywayVersionedSet = new Set(flywayVersioned);
+  const flywayRepeatableSet = new Set(flywayRepeatable);
+  const dumps = dumpCandidates.filter(f =>
+    !sqlFileSet.has(f) &&
+    !golangUpSet.has(f) &&
+    !dbmateGooseSet.has(f) &&
+    !flywayVersionedSet.has(f) &&
+    !flywayRepeatableSet.has(f)
   );
 
-  // Assemble SQL files in priority order
+  // Assemble SQL files in priority order.
   const allSql = [
     ...sqlFiles,
     ...d1Migrations,
@@ -285,7 +322,7 @@ export function findSources(root, files, options = {}) {
     ...flywayRepeatable,
   ];
 
-  // Deduplicate
+  // Deduplicate.
   const seen = new Set();
   const uniqueSql = [];
   for (const f of allSql) {
@@ -295,14 +332,8 @@ export function findSources(root, files, options = {}) {
     }
   }
 
-  // Check: dump beside migrations -> migrations win
+  // Check: dump beside migrations -> migrations win.
   const hasMigrations = uniqueSql.length > 0;
-  const relevantDumps = dumps.filter(d => {
-    const dir = dirname(d);
-    // Check if there's a migrations folder nearby
-    return hasMigrations;
-  });
-
   if (hasMigrations && dumps.length > 0) {
     for (const d of dumps) {
       notes.push(`Ignoring ${d} (migrations take priority over full dumps)`);
@@ -312,13 +343,13 @@ export function findSources(root, files, options = {}) {
     uniqueSql.push(...dumps);
   }
 
-  // Skip seeds, tests, fixtures
+  // Skip seeds, tests, fixtures.
   const filteredSql = uniqueSql.filter(f => {
     const lower = f.toLowerCase();
     if (/(^|\/)seeds?\//.test(lower)) return false;
     if (/(^|\/)seed\.sql$/.test(lower)) return false;
     if (/(^|\/)(tests?|fixtures?|__tests__|spec)\//.test(lower)) {
-      // Unless the root itself is a tests/fixtures folder
+      // Unless the root itself is a tests/fixtures folder.
       return false;
     }
     if (/\.(test|spec)\.sql$/.test(lower)) return false;
@@ -329,11 +360,8 @@ export function findSources(root, files, options = {}) {
     sql.push({ file: f, kind: 'sql' });
   }
 
-  // --- Drizzle schema files (TS/JS) ---
-  // Look for files that import from drizzle-orm
-  for (const f of files) {
-    if (!/\.(ts|js|mts|cts)$/.test(f)) continue;
-    if (f.includes('node_modules') || f.includes('.test.') || f.includes('.spec.')) continue;
+  // Look for files that import from drizzle-orm.
+  for (const f of codeFiles) {
     if (f.endsWith('drizzle.config.ts') || f.endsWith('drizzle.config.js')) {
       drizzle.push({ file: f, kind: 'drizzle' });
       continue;
@@ -347,7 +375,7 @@ export function findSources(root, files, options = {}) {
         drizzle.push({ file: f, kind: 'drizzle' });
       }
     } catch {
-      // Skip unreadable files
+      // Skip unreadable files.
     }
   }
 

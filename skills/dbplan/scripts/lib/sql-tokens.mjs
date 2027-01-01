@@ -16,17 +16,29 @@
 //   Knows DELIMITER (MySQL), COPY ... FROM stdin data blocks up to \\. and
 //   psql backslash commands (Postgres dumps), which are skipped.
 
-const WORD_START = /[A-Za-z_\u0080-\uFFFF]/;
-const WORD_PART = /[A-Za-z0-9_$\u0080-\uFFFF]/;
-
+// These checks deliberately operate on UTF-16 code units, like the original
+// regexes: non-BMP characters therefore count as two word characters.
 function isWordStart(c) {
-  return c !== undefined && WORD_START.test(c);
+  if (c === undefined) return false;
+  const code = c.charCodeAt(0);
+  return code >= 0x80 || code === 0x5f ||
+    (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
 }
 function isWordPart(c) {
-  return c !== undefined && WORD_PART.test(c);
+  if (c === undefined) return false;
+  const code = c.charCodeAt(0);
+  return code >= 0x80 || code === 0x24 || code === 0x5f ||
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
 }
 function isDigit(c) {
   return c >= '0' && c <= '9';
+}
+function isHexDigit(c) {
+  if (c === undefined) return false;
+  const code = c.charCodeAt(0);
+  return (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
 }
 function isSpace(c) {
   return c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '\f' || c === '\v';
@@ -259,7 +271,7 @@ function scanTokens(sql, dialect, out, base, baseLine) {
       let e = i;
       if (c === '0' && (sql[i + 1] === 'x' || sql[i + 1] === 'X')) {
         e = i + 2;
-        while (e < n && /[0-9A-Fa-f]/.test(sql[e])) e++;
+        while (e < n && isHexDigit(sql[e])) e++;
       } else {
         while (e < n && isDigit(sql[e])) e++;
         if (sql[e] === '.') {

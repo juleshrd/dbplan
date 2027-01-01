@@ -21,6 +21,10 @@ function column(over = {}) {
   };
 }
 
+function foreignKey(refTable) {
+  return { name: null, columns: ['c'], refTable, refColumns: [], onDelete: null, onUpdate: null };
+}
+
 test('emptySchema has the contract shape', () => {
   assert.deepEqual(emptySchema('postgres'), {
     version: 1, dialect: 'postgres', source: 'code', sources: [],
@@ -201,6 +205,107 @@ test('finalize resolves view dependsOn to ids and externalizes unknown refs', ()
   assert.deepEqual(v.dependsOn, ['orders', 'missing_table']);
   const ext = schema.tables.find((t) => t.id === 'missing_table');
   assert.equal(ext.external, true);
+});
+
+test('finalize reference index preserves lookup priority and updates after foreign-key stubs', () => {
+  const schema = emptySchema();
+  schema.tables = [
+    table({ id: 'Users', name: 'Users' }),
+    table({ id: 'users', name: 'users' }),
+    table({ id: 'auth.users', schema: 'auth', name: 'users' }),
+    table({ id: 'a.item', schema: 'a', name: 'item' }),
+    table({ id: 'b.item', schema: 'b', name: 'item' }),
+    table({ id: 'solo', name: 'unique_name' }),
+    table({
+      id: 'refs', name: 'refs', file: 'refs.sql', line: 9,
+      foreignKeys: [
+        foreignKey('users'), foreignKey('USERS'), foreignKey('unique_name'),
+        foreignKey('item'), foreignKey('ITEM'), foreignKey('public.solo'),
+      ],
+    }),
+    table({ id: 'v', name: 'v', kind: 'view', dependsOn: ['USERS', 'unique_name', 'public.solo', 'item'] }),
+  ];
+  schema.functions = [{
+    id: 'f', name: 'f', language: 'plpgsql', securityDefiner: false, searchPathSet: false,
+    returns: 'trigger', tables: ['users', 'USERS', 'unique_name', 'item', 'missing'], file: 'a.sql', line: 1,
+  }];
+
+  finalize(schema);
+
+  const refs = schema.tables.find((t) => t.id === 'refs');
+  assert.deepEqual(refs.foreignKeys.map((fk) => fk.refTable), ['users', 'Users', 'solo', 'item', 'item', 'solo']);
+  assert.deepEqual(refs.foreignKeys.map((fk) => fk.refColumns), [[], [], [], ['id'], ['id'], []]);
+  assert.deepEqual(schema.tables.find((t) => t.id === 'v').dependsOn, ['Users', 'solo', 'item']);
+  assert.deepEqual(schema.functions[0].tables, ['users', 'Users', 'solo', 'item']);
+  assert.deepEqual(schema.tables.map((t) => t.id), [
+    'Users', 'users', 'auth.users', 'a.item', 'b.item', 'solo', 'refs', 'v', 'item',
+  ]);
+  const stub = schema.tables.at(-1);
+  assert.equal(stub.external, true);
+  assert.equal(stub.file, 'refs.sql');
+  assert.equal(stub.line, 9);
+});
+
+test('finalize reference index sees view-created stubs in later views and functions', () => {
+  const schema = emptySchema();
+  schema.tables = [
+    table({
+      id: 'v1', name: 'v1', kind: 'view', file: 'view1.sql', line: 4,
+      dependsOn: ['auth.external', 'AUTH.EXTERNAL'],
+    }),
+    table({ id: 'v2', name: 'v2', kind: 'view', dependsOn: ['auth.external'] }),
+  ];
+  schema.functions = [{
+    id: 'f', name: 'f', language: 'plpgsql', securityDefiner: false, searchPathSet: false,
+    returns: 'trigger', tables: ['external', 'auth.external', 'unknown'], file: 'a.sql', line: 1,
+  }];
+
+  finalize(schema);
+
+  assert.deepEqual(schema.tables.map((t) => t.id), ['v1', 'v2', 'auth.external']);
+  assert.deepEqual(schema.tables[0].dependsOn, ['auth.external']);
+  assert.deepEqual(schema.tables[1].dependsOn, ['auth.external']);
+  assert.deepEqual(schema.functions[0].tables, ['auth.external']);
+  assert.equal(schema.tables[2].file, 'view1.sql');
+  assert.equal(schema.tables[2].line, 4);
+});
+
+test('finalize reference index preserves default-schema qualified behavior', () => {
+  const schema = emptySchema();
+  schema.tables = [
+    table({ id: 'users', name: 'users' }),
+    table({ id: 'auth.users', schema: 'auth', name: 'users' }),
+    table({ id: 'missing', name: 'missing' }),
+    table({
+      id: 'refs', name: 'refs',
+      foreignKeys: [foreignKey('public.users'), foreignKey('PUBLIC.users'), foreignKey('auth.users'), foreignKey('auth.missing')],
+    }),
+  ];
+
+  finalize(schema);
+
+  assert.deepEqual(schema.tables[3].foreignKeys.map((fk) => fk.refTable), [
+    'users', 'users', 'auth.users', 'auth.missing',
+  ]);
+  assert.deepEqual(schema.tables.map((t) => t.id), ['users', 'auth.users', 'missing', 'refs', 'auth.missing']);
+  assert.equal(schema.tables.at(-1).external, true);
+});
+
+test('finalize builds fresh reference state after external table mutations', () => {
+  const schema = emptySchema();
+  schema.tables = [table({ id: 'before', name: 'before' })];
+  finalize(schema);
+
+  schema.tables.push(table({ id: 'after', name: 'after' }));
+  schema.tables[0].foreignKeys = [foreignKey('after')];
+  finalize(schema);
+
+  assert.equal(schema.tables.length, 2);
+  assert.equal(schema.tables[0].foreignKeys[0].refTable, 'after');
+  assert.equal(schema.tables[0].foreignKeys[0].refTable, findTable(schema, 'after').id);
+
+  schema.tables.push(table({ id: 'latest', name: 'latest' }));
+  assert.equal(findTable(schema, 'latest').id, 'latest');
 });
 
 test('finalize normalizes missing fields on tables from other readers', () => {
