@@ -196,7 +196,7 @@ test('Codex agent: recent work precedes the single initial build', () => {
 // Manifests: versions equal, required fields present
 // ---------------------------------------------------------------------------
 
-test('manifests: all at version 0.3.1 with matching name', () => {
+test('manifests: all at version 0.3.2 with matching name', () => {
   const files = [
     join(REPO, '.claude-plugin', 'plugin.json'),
     join(REPO, '.claude-plugin', 'marketplace.json'),
@@ -205,7 +205,7 @@ test('manifests: all at version 0.3.1 with matching name', () => {
   for (const f of files) {
     assert.ok(existsSync(f), `${f} exists`);
     const json = readJson(f);
-    assert.equal(json.version, '0.3.1', `${f} has version 0.3.1`);
+    assert.equal(json.version, '0.3.2', `${f} has version 0.3.2`);
     assert.equal(json.name, 'dbplan', `${f} has name dbplan`);
   }
 });

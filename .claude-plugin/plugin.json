@@ -1,6 +1,6 @@
 {
   "name": "dbplan",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Draw an interactive, plain-English map of a project's database. Reads SQL migrations, Prisma and Drizzle schemas plus the code that uses the tables, then builds a local web page where every table and column is explained in plain language.",
   "author": {
     "name": "Jules Herduin",
