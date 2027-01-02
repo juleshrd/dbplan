@@ -5,7 +5,7 @@
 // runChecks(schema, options) -> { findings, checks }
 // CHECKS: [{ id, name, dialects, needs }]
 
-import { findTable, findColumn, sameName, idEq } from './model.mjs';
+import { createTableRefIndex, findColumn, sameName, idEq } from './model.mjs';
 import { isBookkeepingTable, normalizeType } from './drift.mjs';
 import { isJoinTable } from './plan.mjs';
 import { tokenize } from './sql-tokens.mjs';
@@ -72,12 +72,6 @@ function looksLikeSupabase(schema, options) {
   return false;
 }
 
-function sourceKind(schema, file) {
-  if (!file) return null;
-  const s = (schema.sources || []).find((x) => x.file === file);
-  return s ? s.kind : null;
-}
-
 function isRealTable(t) {
   return t && !t.external && t.kind === 'table' && !isBookkeepingTable(t.id ?? t.name);
 }
@@ -139,7 +133,7 @@ function finding(check, severity, table, columns, title, detail, fix, extra = {}
 // A complete request to paste to an AI: what to change, where, and a new
 // migration (never an edit of an old one). Prisma and Drizzle sources change
 // the schema file and generate the migration instead.
-function buildFix(schema, table, columns, ask, example, extra = {}) {
+function buildFix({ sourceKinds }, table, columns, ask, example, extra = {}) {
   const parts = [];
   const target = table
     ? `Table ${table.name}${columns.length ? ` (columns: ${columns.join(', ')})` : ''}`
@@ -150,7 +144,7 @@ function buildFix(schema, table, columns, ask, example, extra = {}) {
       : ' in the live database'
     : extra.loc ?? '';
   parts.push(`${target}${loc}: ${ask}.`.replace(/\s+/g, ' ').trim());
-  const kind = table ? sourceKind(schema, table.file) : extra.kind ?? null;
+  const kind = table ? sourceKinds.get(table.file) : extra.kind ?? null;
   if (kind === 'prisma' || kind === 'drizzle') {
     parts.push(
       `The schema comes from ${kind === 'prisma' ? 'Prisma' : 'Drizzle'}: change the schema file and generate a NEW migration. Never edit an existing migration.`
@@ -272,7 +266,7 @@ function isTextType(type) {
 // checks
 // ---------------------------------------------------------------------------
 
-function checkRlsOff(schema) {
+function checkRlsOff(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -289,7 +283,7 @@ function checkRlsOff(schema) {
         `Anyone can read and change ${name}`,
         `Row level security is off on ${t.name}. Anyone holding the project's public key can read and change every row through the API.`,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `switch row level security on and add policies that say who may read and change which rows`,
@@ -314,7 +308,7 @@ const WRITE_DETAIL = {
   all: 'read and change rows in',
 };
 
-function checkPolicyOpenWrite(schema) {
+function checkPolicyOpenWrite(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -379,7 +373,7 @@ function checkPolicyOpenWrite(schema) {
         title,
         detail,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `replace the open policy ${allNames} with one that checks the row belongs to the caller`,
@@ -396,7 +390,7 @@ function checkPolicyOpenWrite(schema) {
 // but WITH CHECK (true): the caller may reach only their own rows, yet
 // nothing stops them changing the owner column, so they can hand their row
 // to somebody else.
-function checkPolicyLooseCheck(schema) {
+function checkPolicyLooseCheck(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -423,7 +417,7 @@ function checkPolicyLooseCheck(schema) {
         `A person can hand their row in ${name} to somebody else`,
         `${policyNameList(hits)} on ${t.name} for ${cmd} checks which rows belong to the caller, but with check (true) the new row is not checked, so a person could change the owner column and hand their row to somebody else.`,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `add a with check condition to the policy ${hits.map((p) => `"${p.name}"`).join(', ')} that keeps the row with its owner`,
@@ -444,7 +438,7 @@ function personalColumns(t) {
     .map((c) => c.name);
 }
 
-function checkPolicyOpenRead(schema) {
+function checkPolicyOpenRead(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -473,7 +467,7 @@ function checkPolicyOpenRead(schema) {
         `Anyone can read personal data in ${name}`,
         `Policy ${policyNames} lets the anon or public role read every row of ${t.name} with no condition, and the table has columns that look personal (${personal.join(', ')}). Anyone holding the public key could read them.`,
         buildFix(
-          schema,
+          context,
           t,
           personal,
           `restrict the read policy ${policyNames} so people only read their own rows`,
@@ -486,7 +480,7 @@ function checkPolicyOpenRead(schema) {
   return out;
 }
 
-function checkRlsNoPolicy(schema) {
+function checkRlsNoPolicy(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -502,7 +496,7 @@ function checkRlsNoPolicy(schema) {
         `Nobody can read ${name} through the API`,
         `Row level security is on for ${t.name} but there is no policy, so no role can read or change rows through the API. That is fine when only the server uses the table.`,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `add a policy that says who may read and change rows, or confirm that only the server uses this table`,
@@ -516,7 +510,7 @@ function checkRlsNoPolicy(schema) {
 
 const PASSWORD_WORDS = new Set(['password', 'passwd', 'pwd']);
 
-function checkPlainPassword(schema) {
+function checkPlainPassword(schema, context) {
   // The code imports a hashing library or an auth library that hashes:
   // the column holds a hash, there is nothing to ask.
   if (codeHint(schema, 'hashesPasswords')) return [];
@@ -524,10 +518,9 @@ function checkPlainPassword(schema) {
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
     const cols = (t.columns || []).filter((c) => {
+      if (!isTextType(c.type)) return false;
       const w = words(c.name);
-      if (!w.some((x) => PASSWORD_WORDS.has(x))) return false;
-      if (hasSafeWord(w)) return false;
-      return isTextType(c.type);
+      return w.some((x) => PASSWORD_WORDS.has(x)) && !hasSafeWord(w);
     });
     if (!cols.length) continue;
     const names = cols.map((c) => c.name);
@@ -541,7 +534,7 @@ function checkPlainPassword(schema) {
         `Check that passwords in ${name} are hashed`,
         `The column ${names.join(', ')} in ${t.name} is a text column named like a password, and nothing in the code shows passwords being hashed before they are written. Check that it holds a hash, not the plain password: if it holds plain text, anyone who can read the database sees every user's password.`,
         buildFix(
-          schema,
+          context,
           t,
           names,
           `check that the code hashes passwords before writing them, and rename the column to something like password_hash if it holds a hash`,
@@ -567,7 +560,7 @@ function isSecretName(name) {
   return false;
 }
 
-function checkPlainSecret(schema) {
+function checkPlainSecret(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -587,7 +580,7 @@ function checkPlainSecret(schema) {
         `${name} has a column that looks like a secret`,
         `The column ${names.join(', ')} in ${t.name} looks like it holds an API key, token, card number or other secret. Check that it is encrypted or kept outside the database, because plain secrets leak through backups, logs and read replicas.`,
         buildFix(
-          schema,
+          context,
           t,
           names,
           `check how these columns are stored and move the secrets to encrypted storage or a secrets vault if they are held in plain text`,
@@ -599,7 +592,7 @@ function checkPlainSecret(schema) {
   return out;
 }
 
-function checkDefinerView(schema) {
+function checkDefinerView(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (t.external || t.kind !== 'view') continue;
@@ -613,7 +606,7 @@ function checkDefinerView(schema) {
     if (invoker === true) continue;
     const rlsTables = [];
     for (const d of t.dependsOn || []) {
-      const dt = findTable(schema, d);
+      const dt = context.lookupTable(d);
       if (dt && isRealTable(dt) && rlsOnCertain(dt)) {
         if (!rlsTables.some((x) => idEq(x, dt.id))) rlsTables.push(dt.id);
       }
@@ -629,7 +622,7 @@ function checkDefinerView(schema) {
         `View ${name} bypasses row level security`,
         `${t.name} is a view in public that reads ${rlsTables.join(', ')}, which have row level security on. The view does not set security_invoker, so it runs with its owner's rights and the row policies do not apply: anyone holding the public key can read every row through the view.`,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `recreate the view with security_invoker so the row policies of the tables it reads apply to the caller`,
@@ -641,7 +634,7 @@ function checkDefinerView(schema) {
   return out;
 }
 
-function checkDefinerFunction(schema) {
+function checkDefinerFunction(schema, context) {
   const fns = (schema.functions || []).filter((f) => f.securityDefiner && !f.searchPathSet);
   if (!fns.length) return [];
   if (fns.length === 1) {
@@ -662,7 +655,7 @@ function checkDefinerFunction(schema) {
         `Function ${f.name} runs with its owner's rights`,
         `${f.name} is SECURITY DEFINER without a fixed search_path. A caller who can create objects in a schema on the search path could shadow a table or function the body uses and run SQL as the function's owner.`,
         buildFix(
-          schema,
+          context,
           null,
           [],
           `set a fixed search_path`,
@@ -700,7 +693,7 @@ function checkDefinerFunction(schema) {
   ];
 }
 
-function checkNoPrimaryKey(schema) {
+function checkNoPrimaryKey(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -717,7 +710,7 @@ function checkNoPrimaryKey(schema) {
         `${name} has no primary key`,
         `No column identifies a row in ${t.name}. Updates and deletes can hit the wrong row, duplicates are easy to create, and some tools refuse to work with the table.`,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `add a primary key`,
@@ -729,11 +722,13 @@ function checkNoPrimaryKey(schema) {
   return out;
 }
 
-function checkFkNoIndex(schema) {
+function checkFkNoIndex(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
-    if (!isRealTable(t)) continue;
-    const colNames = new Set((t.columns || []).map((c) => String(c.name).toLowerCase()));
+    if (!isRealTable(t) || !t.foreignKeys?.length) continue;
+    const colNames = t.indexes?.length
+      ? new Set((t.columns || []).map((c) => String(c.name).toLowerCase()))
+      : null;
     // An index covers a foreign key only when its first key is a plain
     // column of the table and it has no WHERE clause: an expression key or
     // a partial index does not serve the joins and deletes that use the link.
@@ -774,7 +769,7 @@ function checkFkNoIndex(schema) {
         `Foreign key${uncovered.length > 1 ? 's' : ''} in ${name} ha${uncovered.length > 1 ? 've' : 's'} no index`,
         `${cols.join(', ')} reference${cols.length > 1 ? '' : 's'} ${refs.join(', ') || 'another table'}, but no index starts with those columns. Every join or delete that uses the link scans the whole table.`,
         buildFix(
-          schema,
+          context,
           t,
           cols,
           `add an index on the foreign key columns`,
@@ -827,7 +822,7 @@ function redundantIndexes(t) {
   return out;
 }
 
-function checkUnusedIndex(schema) {
+function checkUnusedIndex(schema, context) {
   const perTable = [];
   let total = 0;
   for (const t of schema.tables || []) {
@@ -886,7 +881,7 @@ function checkUnusedIndex(schema) {
         `${name} has an index that duplicates another`,
         `Index ${idxNames} on ${t.name} duplicates the leading columns of another index or constraint. The database never needs it for lookups, so it only slows writes and takes space.`,
         buildFix(
-          schema,
+          context,
           t,
           cols,
           `drop the duplicate index ${idxNames}`,
@@ -901,12 +896,12 @@ function checkUnusedIndex(schema) {
 const MONEY_WORDS = new Set(['price', 'amount', 'total', 'cost', 'balance']);
 const FLOAT_TYPE_RE = /(^|[^a-z])(float|real|double)([^a-z]|$)/i;
 
-function checkMoneyFloat(schema) {
+function checkMoneyFloat(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
     const cols = (t.columns || []).filter(
-      (c) => words(c.name).some((w) => MONEY_WORDS.has(w)) && FLOAT_TYPE_RE.test(String(c.type ?? ''))
+      (c) => FLOAT_TYPE_RE.test(String(c.type ?? '')) && words(c.name).some((w) => MONEY_WORDS.has(w))
     );
     if (!cols.length) continue;
     const names = cols.map((c) => c.name);
@@ -920,7 +915,7 @@ function checkMoneyFloat(schema) {
         `Money in ${name} is stored as a floating point number`,
         `The column ${names.join(', ')} in ${t.name} holds money as ${cols.map((c) => c.type).join(', ')}. Floating point rounds in binary, so sums come out wrong and totals can drift by cents.`,
         buildFix(
-          schema,
+          context,
           t,
           names,
           `change the money columns to an exact numeric type, converting the existing values carefully`,
@@ -932,14 +927,33 @@ function checkMoneyFloat(schema) {
   return out;
 }
 
-function nameMatchesBase(tableName, base) {
-  const n = String(tableName).toLowerCase();
-  const b = String(base).toLowerCase();
-  return n === b || n === `${b}s` || n === `${b}es` || b === `${n}s` || b === `${n}es`;
+function uniqueLinkTarget(tablesByName, base, source) {
+  const names = [base, `${base}s`, `${base}es`];
+  if (base.endsWith('s')) names.push(base.slice(0, -1));
+  if (base.endsWith('es')) names.push(base.slice(0, -2));
+  let target = null;
+  for (const name of names) {
+    const candidates = tablesByName.get(name);
+    if (!candidates) continue;
+    for (const t of candidates) {
+      if (t === source) continue;
+      if (target) return null;
+      target = t;
+    }
+  }
+  return target;
 }
 
-function checkMissingForeignKey(schema) {
+function checkMissingForeignKey(schema, context) {
   const out = [];
+  const tablesByName = new Map();
+  for (const t of schema.tables || []) {
+    if (!isRealTable(t)) continue;
+    const name = String(t.name).toLowerCase();
+    const bucket = tablesByName.get(name);
+    if (bucket) bucket.push(t);
+    else tablesByName.set(name, [t]);
+  }
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
     const fkCols = new Set();
@@ -951,15 +965,11 @@ function checkMissingForeignKey(schema) {
       if (w.length < 2 || w[w.length - 1] !== 'id') continue;
       const base = w.slice(0, -1).join('_');
       if (!base) continue;
-      const cands = (schema.tables || []).filter(
-        (o) => o !== t && isRealTable(o) && nameMatchesBase(o.name, base)
-      );
-      if (cands.length !== 1) continue;
-      const target = cands[0];
-      if (!target.primaryKey || target.primaryKey.length !== 1) continue;
+      const target = uniqueLinkTarget(tablesByName, base, t);
+      if (target?.primaryKey?.length !== 1) continue;
       const pkCol = findColumn(target, target.primaryKey[0]);
       if (!pkCol || !c.type || !pkCol.type) continue;
-      if (normalizeType(c.type, schema.dialect) !== normalizeType(pkCol.type, schema.dialect)) continue;
+      if (c.type !== pkCol.type && normalizeType(c.type, schema.dialect) !== normalizeType(pkCol.type, schema.dialect)) continue;
       hits.push({ column: c.name, target, pk: pkCol.name });
     }
     if (!hits.length) continue;
@@ -986,7 +996,7 @@ function checkMissingForeignKey(schema) {
         title,
         `${detail}. Without the constraint the database cannot check the link, so rows can point at nothing.`,
         buildFix(
-          schema,
+          context,
           t,
           cols,
           `add a foreign key to the table these columns point at, after checking that existing rows match`,
@@ -1003,11 +1013,11 @@ function checkMissingForeignKey(schema) {
 // attribute (which renders as a different type text) is worth reporting.
 const PRISMA_DEFAULT_TIMESTAMP = 'timestamp(3) without time zone';
 
-function checkTimeNoZone(schema) {
+function checkTimeNoZone(schema, context) {
   const hits = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
-    const prismaSource = sourceKind(schema, t.file) === 'prisma';
+    const prismaSource = context.sourceKinds.get(t.file) === 'prisma';
     const cols = (t.columns || []).filter((c) => {
       const n = normalizeType(c.type, 'postgres');
       if (!(n.startsWith('timestamp') && n.includes('without time zone'))) return false;
@@ -1031,7 +1041,7 @@ function checkTimeNoZone(schema) {
         `${name} stores times without a time zone`,
         `The column ${names.join(', ')} in ${t.name} is timestamp without time zone. A time stored without its zone shifts when a reader sits in another zone, and daylight saving changes can move it by an hour.`,
         buildFix(
-          schema,
+          context,
           t,
           names,
           `change the timestamp columns to timestamp with time zone, deciding how existing values should be interpreted`,
@@ -1068,9 +1078,32 @@ function checkTimeNoZone(schema) {
   ];
 }
 
-function checkUnusedTable(schema, options) {
-  const out = [];
+function checkUnusedTable(schema, context) {
   const usage = schema.usage || [];
+  if (!usage.length) return [];
+
+  // Like idEq, fold case but keep null and undefined distinct from strings.
+  const keyOf = (id) => id == null ? id : String(id).toLowerCase();
+  const used = new Set();
+  for (const u of usage) used.add(keyOf(u.table));
+  const references = new Map();
+  for (const t of schema.tables || []) {
+    for (const fk of t.foreignKeys || []) {
+      const key = keyOf(fk.refTable);
+      const owner = references.get(key);
+      // One owner is not enough to mark its self-reference as use.
+      if (owner === undefined) references.set(key, t);
+      else if (owner !== t) references.set(key, null);
+    }
+    if (t.kind === 'view' || t.kind === 'materialized_view') {
+      for (const dep of t.dependsOn || []) references.set(keyOf(dep), null);
+    }
+  }
+  for (const f of schema.functions || []) {
+    for (const dep of f.tables || []) references.set(keyOf(dep), null);
+  }
+
+  const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
     // Join tables are used through the tables they join.
@@ -1078,24 +1111,10 @@ function checkUnusedTable(schema, options) {
     // Tables an auth library's adapter owns are used by the library even
     // when no code reads them directly.
     if (codeHint(schema, 'authLibrary') && isAuthAdapterTable(t)) continue;
-    const used = usage.some((u) => idEq(u.table, t.id));
-    if (used) continue;
-    const othersUsed = usage.some((u) => !idEq(u.table, t.id));
-    if (!othersUsed) continue;
-    const pointedAt = (schema.tables || []).some(
-      (o) => o !== t && (o.foreignKeys || []).some((fk) => idEq(fk.refTable, t.id))
-    );
-    if (pointedAt) continue;
-    const readByView = (schema.tables || []).some(
-      (o) =>
-        (o.kind === 'view' || o.kind === 'materialized_view') &&
-        (o.dependsOn || []).some((d) => idEq(d, t.id))
-    );
-    if (readByView) continue;
-    const readByFunction = (schema.functions || []).some((f) =>
-      (f.tables || []).some((x) => idEq(x, t.id))
-    );
-    if (readByFunction) continue;
+    const key = keyOf(t.id);
+    if (used.has(key)) continue;
+    const owner = references.get(key);
+    if (owner !== undefined && owner !== t) continue;
     const name = humanName(t.name);
     out.push(
       finding(
@@ -1106,7 +1125,7 @@ function checkUnusedTable(schema, options) {
         `${name} is not used anywhere`,
         `No code reads or writes ${t.name}, no other table points at it and no view or function reads it, while other tables are used. It may be left over from removed work.`,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `confirm that this table is really unused and drop it`,
@@ -1118,20 +1137,20 @@ function checkUnusedTable(schema, options) {
   return out;
 }
 
-function checkFkTypeMismatch(schema) {
+function checkFkTypeMismatch(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
     const hits = [];
     for (const fk of t.foreignKeys || []) {
-      const target = findTable(schema, fk.refTable);
+      const target = context.lookupTable(fk.refTable);
       if (!target || target.external) continue;
       if (!fk.columns || !fk.refColumns || fk.columns.length !== fk.refColumns.length) continue;
       for (let i = 0; i < fk.columns.length; i++) {
         const a = findColumn(t, fk.columns[i]);
         const b = findColumn(target, fk.refColumns[i]);
         if (!a || !b || !a.type || !b.type) continue;
-        if (normalizeType(a.type, schema.dialect) === normalizeType(b.type, schema.dialect)) continue;
+        if (a.type === b.type || normalizeType(a.type, schema.dialect) === normalizeType(b.type, schema.dialect)) continue;
         hits.push({ column: fk.columns[i], refColumn: fk.refColumns[i], target, aType: a.type, bType: b.type });
       }
     }
@@ -1148,7 +1167,7 @@ function checkFkTypeMismatch(schema) {
         `Foreign key types do not match in ${name}`,
         `Column ${h0.column} in ${t.name} is ${h0.aType} but ${h0.target.name}.${h0.refColumn} is ${h0.bType}. The database can refuse the constraint or compare values of different types, which can silently miss rows.`,
         buildFix(
-          schema,
+          context,
           t,
           cols,
           `make the foreign key columns the same type as the columns they reference`,
@@ -1160,7 +1179,7 @@ function checkFkTypeMismatch(schema) {
   return out;
 }
 
-function checkWideTable(schema) {
+function checkWideTable(schema, context) {
   const out = [];
   for (const t of schema.tables || []) {
     if (!isRealTable(t)) continue;
@@ -1176,7 +1195,7 @@ function checkWideTable(schema) {
         `${name} has ${n} columns`,
         `${t.name} has ${n} columns. Wide tables are hard to read and often mean several concerns share one table. Consider moving rarely used groups of columns into their own table.`,
         buildFix(
-          schema,
+          context,
           t,
           [],
           `review these ${n} columns and split groups that belong together into their own tables`,
@@ -1218,10 +1237,11 @@ const CHECK_FNS = {
 function combineFindings(checkId, group) {
   const meta = CHECKS.find((c) => c.id === checkId);
   const name = meta ? meta.name : checkId;
-  const tables = [];
+  const tableIds = new Set();
   for (const f of group) {
-    if (f.table && !tables.includes(f.table)) tables.push(f.table);
+    if (f.table) tableIds.add(f.table);
   }
+  const tables = [...tableIds];
   const severity = group.some((f) => f.severity === 'medium') ? 'medium' : 'low';
   const shown = tables.slice(0, 8);
   const more = tables.length - shown.length;
@@ -1265,6 +1285,15 @@ function mergeFindings(findings) {
 export function runChecks(schema, options = {}) {
   const supabase = looksLikeSupabase(schema, options);
   const dialect = schema.dialect || 'postgres';
+  let tableRefs;
+  const sourceKinds = new Map();
+  for (const { file, kind } of schema.sources || []) {
+    if (file && !sourceKinds.has(file)) sourceKinds.set(file, kind);
+  }
+  const context = {
+    sourceKinds,
+    lookupTable: (id) => (tableRefs ??= createTableRefIndex(schema.tables || [])).find(id),
+  };
   const raw = [];
   const checks = [];
   for (const c of CHECKS) {
@@ -1280,7 +1309,7 @@ export function runChecks(schema, options = {}) {
       checks.push({ id: c.id, name: c.name, ran: false, found: 0, note });
       continue;
     }
-    const found = CHECK_FNS[c.id](schema, options, { supabase });
+    const found = CHECK_FNS[c.id](schema, context);
     raw.push(...found);
     checks.push({ id: c.id, name: c.name, ran: true, found: found.length, note: null });
   }

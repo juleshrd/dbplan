@@ -674,6 +674,34 @@ CREATE INDEX user_email_idx ON "User" (email);
   }
 });
 
+test('files: ordered migrations resolve renamed, moved, replaced and external tables', () => {
+  const entries = new Map([
+    ['migrations/002_changes.sql', [
+      'ALTER TABLE current_items SET SCHEMA archive;',
+      'CREATE TABLE active.current_items (id INT PRIMARY KEY);',
+      'DROP TABLE items;',
+      'CREATE TABLE items (id INT PRIMARY KEY);',
+      'ALTER TABLE auth.users ENABLE ROW LEVEL SECURITY;',
+      'CREATE VIEW summary AS SELECT id FROM archive.current_items;',
+    ].join('\n')],
+    ['migrations/001_init.sql', [
+      'CREATE TABLE old_items (id INT PRIMARY KEY);',
+      'ALTER TABLE old_items RENAME TO current_items;',
+      'CREATE TABLE items (obsolete INT);',
+      'CREATE POLICY read_users ON auth.users FOR SELECT USING (true);',
+    ].join('\n')],
+  ]);
+  const schema = readSchema('.', { files: [...entries.keys()], readText: (file) => entries.get(file) });
+  assert.deepEqual(schema.warnings, []);
+  assert.deepEqual(schema.tables.map((t) => [t.id, t.columns.map((c) => c.name)]), [
+    ['archive.current_items', ['id']], ['auth.users', []], ['active.current_items', ['id']],
+    ['items', ['id']], ['summary', ['id']],
+  ]);
+  assert.equal(schema.tables[1].rls.enabled, true);
+  assert.deepEqual(schema.tables[4].dependsOn, ['archive.current_items']);
+  assert.deepEqual(schema.sources.map((s) => s.file), [...entries.keys()].reverse());
+});
+
 test('files: readSchema result has notes array', () => {
   const dir = makeTempDir();
   try {
