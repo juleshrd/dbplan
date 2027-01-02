@@ -4,6 +4,7 @@ All notable changes to dbplan are listed here, in plain language. Versions follo
 
 ## Unreleased
 
+- Builds maps faster for projects with many tables or migrations. Schema details and health findings stay the same.
 - Keeps the three database views, Search and Health in the header, and groups other actions under Tools.
 - Gives search and schema filtering priority in Tables, with less common filters available on demand.
 

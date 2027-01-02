@@ -5,7 +5,7 @@
 // previewMigration(schema, sql) -> { changes, warnings, partial }
 // No SQL is executed and the input schema is never mutated.
 
-import { applySql } from './sql-schema.mjs';
+import { createSqlReader } from './sql-schema.mjs';
 import { diffSchemas } from './changes.mjs';
 import { isBookkeepingTable } from './drift.mjs';
 import { splitStatements } from './sql-tokens.mjs';
@@ -443,6 +443,7 @@ export function previewMigration(schema, sql) {
     return { changes: [], warnings: [{ line: 1, message: PARSER_MESSAGE }], partial: true };
   }
 
+  const readSql = createSqlReader(draft, dialect);
   for (const statement of statements) {
     const kind = recognized(statement.tokens);
     if (!kind) {
@@ -463,7 +464,7 @@ export function previewMigration(schema, sql) {
       partial = true;
     }
     const warningStart = draft.warnings.length;
-    applySql(draft, statement.text, { file: null, dialect });
+    readSql(statement.text);
     if (kind === 'drop-column') restoreIncomingForeignKeys(draft, state);
     for (const warning of draft.warnings.slice(warningStart)) {
       const relativeLine = Number.isInteger(warning.line) && warning.line > 0 ? warning.line - 1 : 0;

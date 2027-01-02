@@ -103,7 +103,8 @@ emptySchema(dialect)
 tableId(schema, name)
 findTable(schema, id)                    // case-insensitive fallback
 finalize(schema)                         // adds external tables for unknown refs, fills refColumns from the target's primary key (["id"] for external tables), sets column flags, removes duplicates
-ensureExternal(schema, refId, referrer)  // the table a ref points at, or a new external stub for it
+ensureExternal(schema, refId, referrer, index?) // the table a ref points at, or a new external stub for it
+createTableRefIndex(tables)             // operation-local lookup with the same precedence as findTable
 resolveTableRef(schema, ref)             // the table a written ref (id, name, schema.name) points at, or null
 mergeSchemas(primary, others)            // primary wins; others fill in only missing tables, policies, indexes, comments
 // sql-tokens.mjs
@@ -111,6 +112,7 @@ tokenize(sql, dialect)                   // [{ type: "word|quoted|string|number|
 splitStatements(sql, dialect)            // [{ text, tokens, line }]
 // sql-schema.mjs
 applySql(schema, sql, { file, dialect }) // mutates and returns schema; statements apply in order: create, alter, drop, rename…
+createSqlReader(schema, dialect)         // returns (sql, file) => void; applies inputs in order to the same schema
 detectDialect(sqlTexts)                  // "postgres" | "mysql" | "sqlite"
 // prisma.mjs / drizzle.mjs
 parsePrisma(files)                       // files: [{ file, text }] -> Schema (dialect from datasource)

@@ -344,18 +344,20 @@ export function makePlan(schema, options = {}) {
   }
 
   const findingsByTable = new Map();
+  function addTableFinding(id, finding) {
+    const list = findingsByTable.get(id);
+    if (list) list.push(finding);
+    else findingsByTable.set(id, [finding]);
+  }
   for (const f of findings) {
     if (!f) continue;
     // a combined finding lists every table it concerns in `tables`; `table`
     // stays the first one
-    const ids = [];
-    if (f.table) ids.push(f.table);
-    for (const t of f.tables || []) {
-      if (t && !ids.includes(t)) ids.push(t);
-    }
-    for (const id of ids) {
-      if (!findingsByTable.has(id)) findingsByTable.set(id, []);
-      findingsByTable.get(id).push(f);
+    if (f.table) addTableFinding(f.table, f);
+    if (f.tables?.length) {
+      for (const id of new Set(f.tables)) {
+        if (id && id !== f.table) addTableFinding(id, f);
+      }
     }
   }
 

@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join, relative, sep, dirname, basename } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { emptySchema, finalize, mergeSchemas } from './model.mjs';
-import { applySql, detectDialect } from './sql-schema.mjs';
+import { createSqlReader, detectDialect } from './sql-schema.mjs';
 import { parsePrisma, prismaModelNames, prismaRelationMap } from './prisma.mjs';
 import { parseDrizzle, drizzleTableNames } from './drizzle.mjs';
 import { drizzleRelationMap } from './usage.mjs';
@@ -406,6 +406,11 @@ function parseFlywayVersion(path) {
 // readSchema: read all sources and produce a finalized Schema
 // ---------------------------------------------------------------------------
 
+function applySqlFiles(schema, files, dialect) {
+  const readSql = createSqlReader(schema, dialect);
+  for (const { file, text } of files) readSql(text, file);
+}
+
 export function readSchema(root, options = {}) {
   const { source, readText } = options;
   const notes = [];
@@ -473,9 +478,7 @@ export function readSchema(root, options = {}) {
     if (sqlFiles.length > 0) {
       const sqlSchema = emptySchema(schema.dialect);
       sqlSchema.source = 'code';
-      for (const sf of sqlFiles) {
-        applySql(sqlSchema, sf.text, { file: sf.file, dialect: schema.dialect });
-      }
+      applySqlFiles(sqlSchema, sqlFiles, schema.dialect);
       schema = mergeSchemas(schema, [sqlSchema]);
       notes.push('Merged SQL migrations into Prisma schema for policies, triggers, views, and other SQL-only features');
     }
@@ -484,9 +487,7 @@ export function readSchema(root, options = {}) {
     if (sqlFiles.length > 0) {
       const sqlSchema = emptySchema(schema.dialect);
       sqlSchema.source = 'code';
-      for (const sf of sqlFiles) {
-        applySql(sqlSchema, sf.text, { file: sf.file, dialect: schema.dialect });
-      }
+      applySqlFiles(sqlSchema, sqlFiles, schema.dialect);
       schema = mergeSchemas(schema, [sqlSchema]);
       notes.push('Merged SQL migrations into Drizzle schema for policies, triggers, views, and other SQL-only features');
     }
@@ -495,10 +496,8 @@ export function readSchema(root, options = {}) {
     const dialect = detectDialect(sqlFiles.map(f => f.text));
     schema = emptySchema(dialect);
     schema.source = 'code';
-    for (const sf of sqlFiles) {
-      schema.sources.push({ file: sf.file, kind: 'sql' });
-      applySql(schema, sf.text, { file: sf.file, dialect });
-    }
+    for (const { file } of sqlFiles) schema.sources.push({ file, kind: 'sql' });
+    applySqlFiles(schema, sqlFiles, dialect);
   } else {
     // No sources found
     schema = emptySchema('postgres');
