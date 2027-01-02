@@ -4,6 +4,7 @@ All notable changes to dbplan are listed here, in plain language. Versions follo
 
 ## 0.3.1 (2027-01-01)
 
+- Builds maps faster for projects with many tables or migrations. Schema details and health findings stay the same.
 - Keeps the three database views, Search and Health in the header, and groups other actions under Tools.
 - Gives search and schema filtering priority in Tables, with less common filters available on demand.
 - Adds one-command first-map preparation with `node skills/dbplan/scripts/status.mjs . --prepare`. Existing maps are checked without being rewritten.

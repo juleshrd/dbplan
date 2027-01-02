@@ -398,6 +398,16 @@ function inferredSchema(columnType = 'uuid', extraTables = []) {
   ]);
 }
 
+test('makePlan: grouped findings reach each table once and preserve finding order', () => {
+  const grouped = { id: 'grouped', table: 'customers', tables: ['customers', 'deliveries', 'deliveries'] };
+  const single = { id: 'single', table: 'deliveries' };
+  const plan = planOf(inferredSchema(), { health: [grouped, single, grouped] });
+  assert.deepEqual(plan.tables.map((t) => [t.id, t.health]), [
+    ['customers', ['grouped', 'grouped']],
+    ['deliveries', ['grouped', 'single', 'grouped']],
+  ]);
+});
+
 test('makePlan: a customer_id column with a matching type infers a relation', () => {
   const plan = planOf(inferredSchema());
   assert.deepEqual(plan.relations, [

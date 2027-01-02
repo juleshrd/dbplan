@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { emptySchema, tableId, finalize } from './model.mjs';
-import { applySql } from './sql-schema.mjs';
+import { createSqlReader } from './sql-schema.mjs';
 import { tokenize, splitStatements } from './sql-tokens.mjs';
 import { isBookkeepingTable, isSupabaseInternalSchema } from './drift.mjs';
 
@@ -1058,6 +1058,7 @@ async function readSqlite(url, options) {
 
   const schema = emptySchema('sqlite');
   schema.source = 'live';
+  const readSql = createSqlReader(schema);
   for (const r of rows) {
     if (!r.sql) continue;
     if (r.type === 'table' && isBookkeepingTable(r.name)) continue;
@@ -1067,10 +1068,10 @@ async function readSqlite(url, options) {
       // SQLite trigger body, so only the header (up to the first inner
       // semicolon) is applied: it carries name, timing, events and table.
       const stmts = splitStatements(r.sql, 'sqlite');
-      if (stmts.length) applySql(schema, stmts[0].text, { file: null, dialect: 'sqlite' });
+      if (stmts.length) readSql(stmts[0].text);
       continue;
     }
-    applySql(schema, r.sql, { file: null, dialect: 'sqlite' });
+    readSql(r.sql);
   }
   schema.tables = schema.tables.filter((t) => !isBookkeepingTable(t.id ?? t.name));
   return finalize(schema);

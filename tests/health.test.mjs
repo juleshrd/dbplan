@@ -867,6 +867,34 @@ test('unused-table: join tables and auth adapter tables are not reported', () =>
   assert.deepEqual(byCheck(checkHealth(s3, SUPA), 'unused-table').map((x) => x.table), ['logs']);
 });
 
+test('unused-table: only references from another table count as use', () => {
+  const s = schemaFrom(`
+    create table used (id integer primary key);
+    create table lonely (id integer primary key, parent integer references lonely(id));
+    create table shared (id integer primary key, parent integer references shared(id));
+    create table caller (id integer primary key, other integer references shared(id));
+    create table viewed (id integer primary key);
+    create view report as select id from viewed;
+    create table called (id integer primary key);
+    create function lookup() returns integer language sql as $$ select id from called $$;
+  `);
+  s.usage = [{ table: 'USED' }, { table: 'CALLER' }];
+  assert.deepEqual(byCheck(checkHealth(s, SUPA), 'unused-table').map((f) => f.table), ['lonely']);
+});
+
+test('missing-foreign-key: excludes the source before deciding plural ambiguity', () => {
+  const s = schemaFrom(`
+    create table category (id integer primary key);
+    create table categories (id integer primary key);
+    create table dish (id integer primary key);
+    create table dishes (id integer primary key, dishes_id integer);
+    create table orders (id integer primary key, dish_id integer, category_id integer);
+  `);
+  assert.deepEqual(byCheck(checkHealth(s, SUPA), 'missing-foreign-key').map((f) => [f.table, f.columns]), [
+    ['dishes', ['dishes_id']], ['orders', ['category_id']],
+  ]);
+});
+
 test('runChecks: more than 5 medium or low findings of one check become one', () => {
   const tables = Array.from({ length: 7 }, (_, i) => `create table t${i} (id integer primary key, customer_id integer references customers(id))`).join(';\n');
   const s = schemaFrom(`create table customers (id integer primary key);\n${tables};`);

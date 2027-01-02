@@ -5,7 +5,7 @@
 // Signatures: docs/contract.md. Zero dependencies, Node 18+, ES modules.
 
 import { tokenize, splitStatements } from './sql-tokens.mjs';
-import { tableId, findTable, findColumn, matchEnum, defaultSchema, idEq, sameName, ensureExternal } from './model.mjs';
+import { tableId, createTableRefIndex, findColumn, matchEnum, defaultSchema, idEq, sameName, ensureExternal } from './model.mjs';
 
 // ---------------------------------------------------------------------------
 // small helpers
@@ -144,20 +144,10 @@ const CONSTRAINT_WORDS = new Set([
 ]);
 
 function resolveRef(schema, ref, currentSchema) {
-  const candidates = [];
-  if (ref.schema) candidates.push(tableId(ref.schema, ref.name));
-  else {
-    if (currentSchema) candidates.push(tableId(currentSchema, ref.name));
-    candidates.push(tableId(null, ref.name));
-  }
-  for (const c of candidates) {
-    const t = findTable(schema, c);
-    if (t) return t.id;
-  }
-  const lower = ref.name.toLowerCase();
-  const matches = schema.tables.filter((t) => String(t.name).toLowerCase() === lower);
-  if (matches.length === 1) return matches[0].id;
-  return null;
+  const id = tableId(ref.schema || currentSchema, ref.name);
+  let table = schema.tableRefs.find(id);
+  if (!table && !ref.schema && id !== ref.name) table = schema.tableRefs.find(ref.name);
+  return (table || schema.tableRefs.findBare(ref.name.toLowerCase()))?.id ?? null;
 }
 
 function refText(ref) {
@@ -907,7 +897,7 @@ function parseTableConstraint(schema, st, table, cur, file, dialect, opts = {}) 
 
 function copyColumnsFrom(schema, table, parentIdent, st, file, how) {
   if (!parentIdent) return;
-  const parent = findTable(schema, parentIdent.schema ? tableId(parentIdent.schema, parentIdent.name) : parentIdent.name);
+  const parent = schema.tableRefs.find(parentIdent.schema ? tableId(parentIdent.schema, parentIdent.name) : parentIdent.name);
   if (!parent) {
     warn(schema, file, st.line, `columns of table "${table.name}" are not known (created ${how} "${parentIdent.name}")`);
     return;
@@ -1031,12 +1021,9 @@ function markVirtual(table) {
 }
 
 function isShadowName(schema, name) {
-  for (const t of schema.tables) {
-    if (!t.virtual) continue;
-    const prefix = `${t.name}_`;
-    if (name.startsWith(prefix) && SHADOW_SUFFIXES.has(name.slice(prefix.length))) return true;
-  }
-  return false;
+  if (!schema.virtualNames.size) return false;
+  const sep = name.lastIndexOf('_');
+  return sep >= 0 && SHADOW_SUFFIXES.has(name.slice(sep + 1)) && schema.virtualNames.has(name.slice(0, sep));
 }
 
 function hideShadowTables(schema, vtable) {
@@ -1082,7 +1069,7 @@ function createTable(schema, st, cur, file, dialect, opts) {
   const ident = readIdent(cur);
   if (!ident) throw new Error('CREATE TABLE without a name');
   const id = tableId(ident.schema, ident.name);
-  const existing = findTable(schema, id);
+  const existing = schema.tableRefs.find(id);
   if (existing) {
     if (ifNotExists) return; // changes nothing
     warn(schema, file, st.line, `table "${ident.name}" already exists, CREATE TABLE skipped`);
@@ -1101,7 +1088,7 @@ function createTable(schema, st, cur, file, dialect, opts) {
       const parentIdent = readIdent(cur);
       if (parentIdent) {
         const refId = parentIdent.schema ? tableId(parentIdent.schema, parentIdent.name) : parentIdent.name;
-        const parent = ensureExternal(schema, refId, { file: file ?? null, line: st.line });
+        const parent = schema.ensureExternal(refId, { file: file ?? null, line: st.line });
         if (parent) parent.partitions = (parent.partitions || 0) + 1;
       }
     }
@@ -1132,7 +1119,7 @@ function createTable(schema, st, cur, file, dialect, opts) {
   if (inherited.length) {
     const copied = [];
     for (const parentIdent of inherited) {
-      const parent = findTable(schema, parentIdent.schema ? tableId(parentIdent.schema, parentIdent.name) : parentIdent.name);
+      const parent = schema.tableRefs.find(parentIdent.schema ? tableId(parentIdent.schema, parentIdent.name) : parentIdent.name);
       if (!parent) {
         warn(schema, file, st.line, `columns of table "${table.name}" are not known (created INHERITS "${parentIdent.name}")`);
         continue;
@@ -1141,7 +1128,7 @@ function createTable(schema, st, cur, file, dialect, opts) {
     }
     if (copied.length) table.columns = [...copied, ...table.columns];
   }
-  schema.tables.push(table);
+  schema.addTable(table);
   matchColumnEnums(schema, table);
 }
 
@@ -1151,7 +1138,7 @@ function createVirtualTable(schema, st, cur, file, dialect) {
   const ident = readIdent(cur);
   if (!ident) throw new Error('CREATE VIRTUAL TABLE without a name');
   const id = tableId(ident.schema, ident.name);
-  if (findTable(schema, id)) {
+  if (schema.tableRefs.find(id)) {
     if (ifNotExists) return;
     warn(schema, file, st.line, `table "${ident.name}" already exists, CREATE VIRTUAL TABLE skipped`);
     return;
@@ -1174,7 +1161,7 @@ function createVirtualTable(schema, st, cur, file, dialect) {
       }
     }
   }
-  schema.tables.push(table);
+  schema.addTable(table);
   hideShadowTables(schema, table);
 }
 
@@ -1212,7 +1199,7 @@ function createIndex(schema, st, cur, file, dialect, opts) {
   if (isWord(cur.peek(), 'only')) cur.next();
   const tableIdent = readIdent(cur);
   if (!tableIdent) throw new Error('CREATE INDEX without a table');
-  const table = findTable(schema, tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name);
+  const table = schema.tableRefs.find(tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name);
   if (!table) {
     warn(schema, file, st.line, `index ${idxName ? `"${idxName}"` : 'without a name'} on unknown table "${tableIdent.name}"`);
     while (!cur.eof()) cur.next();
@@ -1425,7 +1412,7 @@ function createView(schema, st, cur, file, dialect, opts) {
   const ident = readIdent(cur);
   if (!ident) throw new Error('CREATE VIEW without a name');
   const id = tableId(ident.schema, ident.name);
-  const existing = findTable(schema, id);
+  const existing = schema.tableRefs.find(id);
   if (existing) {
     if (ifNotExists) return;
     if (existing.kind === 'table' && !existing.external) {
@@ -1495,7 +1482,7 @@ function createView(schema, st, cur, file, dialect, opts) {
   table.dependsOn = dependsOn;
   table.options = options;
   table.columns = columns;
-  schema.tables.push(table);
+  schema.addTable(table);
 }
 
 function alterView(schema, st, cur, file, dialect) {
@@ -1503,7 +1490,7 @@ function alterView(schema, st, cur, file, dialect) {
   const ifExists = readIfExists(cur);
   const ident = readIdent(cur);
   if (!ident) throw new Error('ALTER VIEW without a name');
-  const table = findTable(schema, ident.schema ? tableId(ident.schema, ident.name) : ident.name);
+  const table = schema.tableRefs.find(ident.schema ? tableId(ident.schema, ident.name) : ident.name);
   if (!table || (table.kind !== 'view' && table.kind !== 'materialized_view')) {
     if (!ifExists) warn(schema, file, st.line, `ALTER VIEW on unknown view "${ident.name}"`);
     while (!cur.eof()) cur.next();
@@ -1547,7 +1534,7 @@ function dropView(schema, st, cur, file, dialect) {
   }
   while (!cur.eof()) cur.next(); // CASCADE / RESTRICT
   for (const ident of names) {
-    const table = findTable(schema, tableId(ident.schema, ident.name));
+    const table = schema.tableRefs.find(tableId(ident.schema, ident.name));
     if (!table || (table.kind !== 'view' && table.kind !== 'materialized_view')) {
       if (!ifExists) warn(schema, file, st.line, `view "${ident.name}" not found`);
       continue;
@@ -1598,7 +1585,7 @@ function alterTable(schema, st, cur, file, dialect) {
   }
   const tables = [];
   for (const ident of idents) {
-    const t = findTable(schema, ident.schema ? tableId(ident.schema, ident.name) : ident.name);
+    const t = schema.tableRefs.find(ident.schema ? tableId(ident.schema, ident.name) : ident.name);
     if (!t) {
       if (!ifExists) warn(schema, file, st.line, `ALTER TABLE on unknown table "${ident.name}"`);
       continue;
@@ -1690,7 +1677,7 @@ function applyAction(schema, st, table, tokens, file, dialect) {
       table.partitions = (table.partitions || 0) + 1;
       if (childIdent) {
         const refId = childIdent.schema ? tableId(childIdent.schema, childIdent.name) : childIdent.name;
-        const child = findTable(schema, refId);
+        const child = schema.tableRefs.find(refId);
         if (child && child !== table && !child.external) {
           schema.tables = schema.tables.filter((x) => x !== child);
         }
@@ -1981,7 +1968,7 @@ function setColumnType(schema, st, table, col, cur, file, dialect) {
 
 function renameTable(schema, table, newIdent, st, file) {
   const newId = tableId(newIdent.schema, newIdent.name);
-  if (findTable(schema, newId) && !idEq(newId, table.id)) {
+  if (schema.tableRefs.find(newId) && !idEq(newId, table.id)) {
     warn(schema, file, st.line, `cannot rename "${table.name}" to "${newIdent.name}": a table with that name exists`);
     return;
   }
@@ -1990,6 +1977,7 @@ function renameTable(schema, table, newIdent, st, file) {
   table.name = newIdent.name;
   if (newIdent.schema) table.schema = newIdent.schema;
   table.id = newId;
+  schema.reindexTables();
   // MySQL inline enums are named table.column: follow the rename
   for (const e of schema.enums) {
     if (e.name === e.id && typeof e.id === 'string' && e.id.startsWith(`${oldName}.`)) {
@@ -2019,6 +2007,7 @@ function setTableSchema(schema, table, newSchema) {
   const newId = tableId(newSchema, table.name);
   table.schema = newSchema;
   table.id = newId;
+  schema.reindexTables();
   for (const other of schema.tables) {
     for (const fk of other.foreignKeys) {
       if (idEq(fk.refTable, oldId)) fk.refTable = newId;
@@ -2196,7 +2185,7 @@ function dropTable(schema, st, cur, file, dialect) {
     cur.next();
   }
   for (const ident of names) {
-    const table = findTable(schema, tableId(ident.schema, ident.name));
+    const table = schema.tableRefs.find(tableId(ident.schema, ident.name));
     if (!table) {
       if (!ifExists) warn(schema, file, st.line, `table "${ident.name}" not found`);
       continue;
@@ -2229,7 +2218,7 @@ function renameTableStatement(schema, st, cur, file, dialect) {
     cur.next();
     const b = readIdent(cur);
     if (!b) throw new Error('RENAME TABLE without a new name');
-    const table = findTable(schema, a.schema ? tableId(a.schema, a.name) : a.name);
+    const table = schema.tableRefs.find(a.schema ? tableId(a.schema, a.name) : a.name);
     if (!table) warn(schema, file, st.line, `RENAME TABLE on unknown table "${a.name}"`);
     else renameTable(schema, table, b, st, file);
     if (isPunct(cur.peek(), ',')) {
@@ -2563,7 +2552,7 @@ function createTrigger(schema, st, cur, file, dialect, opts) {
   // A trigger on a table not defined here (auth.users, storage.objects): the
   // table becomes external and carries the trigger. No warning.
   const refId = tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name;
-  const table = ensureExternal(schema, refId, { file: file ?? null, line: st.line });
+  const table = schema.ensureExternal(refId, { file: file ?? null, line: st.line });
   if (!table) return;
   const trigger = { name: triggerName, timing, events, function: funcName };
   const existing = table.triggers.find((t) => t.name === triggerName);
@@ -2580,7 +2569,7 @@ function dropTrigger(schema, st, cur, file, dialect) {
   cur.next();
   const tableIdent = readIdent(cur);
   const table = tableIdent
-    ? findTable(schema, tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name)
+    ? schema.tableRefs.find(tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name)
     : null;
   if (!table) {
     if (!ifExists) warn(schema, file, st.line, `trigger "${nameIdent.name}" on unknown table`);
@@ -2633,7 +2622,7 @@ function createPolicy(schema, st, cur, file, dialect) {
   // Policies on tables not defined here (storage.objects): the table becomes
   // external and carries the policy. No warning.
   const refId = tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name;
-  const table = ensureExternal(schema, refId, { file: file ?? null, line: st.line });
+  const table = schema.ensureExternal(refId, { file: file ?? null, line: st.line });
   if (!table) return;
   const policy = {
     name: nameIdent.name,
@@ -2704,7 +2693,7 @@ function alterPolicy(schema, st, cur, file, dialect) {
       ? tableId(tableIdent.schema, tableIdent.name)
       : tableIdent.name
     : null;
-  const table = refId ? ensureExternal(schema, refId, { file: file ?? null, line: st.line }) : null;
+  const table = refId ? schema.ensureExternal(refId, { file: file ?? null, line: st.line }) : null;
   if (!table) {
     while (!cur.eof()) cur.next();
     return;
@@ -2768,7 +2757,7 @@ function dropPolicy(schema, st, cur, file, dialect) {
   cur.next();
   const tableIdent = readIdent(cur);
   const table = tableIdent
-    ? findTable(schema, tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name)
+    ? schema.tableRefs.find(tableIdent.schema ? tableId(tableIdent.schema, tableIdent.name) : tableIdent.name)
     : null;
   if (!table) {
     if (!ifExists) warn(schema, file, st.line, 'DROP POLICY on unknown table');
@@ -2809,7 +2798,7 @@ function commentOn(schema, st, cur, file, dialect) {
     const ident = readIdent(cur);
     if (!ident) throw new Error('COMMENT ON without a name');
     const comment = readCommentValue(cur);
-    const table = findTable(schema, ident.schema ? tableId(ident.schema, ident.name) : ident.name);
+    const table = schema.tableRefs.find(ident.schema ? tableId(ident.schema, ident.name) : ident.name);
     if (!table) {
       warn(schema, file, st.line, `COMMENT ON unknown table "${ident.name}"`);
       return;
@@ -2825,7 +2814,7 @@ function commentOn(schema, st, cur, file, dialect) {
     const colName = ident.parts[ident.parts.length - 1];
     const tableName = ident.parts[ident.parts.length - 2];
     const tableSchema = ident.parts.length > 2 ? ident.parts[ident.parts.length - 3] : null;
-    const table = findTable(schema, tableSchema ? tableId(tableSchema, tableName) : tableName);
+    const table = schema.tableRefs.find(tableSchema ? tableId(tableSchema, tableName) : tableName);
     if (!table) {
       warn(schema, file, st.line, `COMMENT ON COLUMN on unknown table "${tableName}"`);
       return;
@@ -3311,19 +3300,69 @@ function applyStatement(schema, st, file, dialect) {
 // public API
 // ---------------------------------------------------------------------------
 
-// Mutates and returns schema. Statements apply in order; a broken statement
-// gives one warning with file and line and the next statements still apply.
-export function applySql(schema, sql, { file = null, dialect } = {}) {
-  const d = dialect || schema.dialect || 'postgres';
-  if (dialect) schema.dialect = d;
-  const statements = splitStatements(sql, d);
+// A parsing operation owns its indexes, not the public schema. Appends update
+// them in place. Drops, moves and renames already traverse the table list;
+// rebuilding preserves the source-order fallback when several names match.
+class SqlSchema {
+  constructor(schema) {
+    this.schema = schema;
+    this.reindexTables();
+  }
+
+  get tables() { return this.schema.tables; }
+  set tables(tables) {
+    this.schema.tables = tables;
+    this.reindexTables();
+  }
+  get warnings() { return this.schema.warnings; }
+  get enums() { return this.schema.enums; }
+  set enums(enums) { this.schema.enums = enums; }
+  get functions() { return this.schema.functions; }
+  set functions(functions) { this.schema.functions = functions; }
+
+  reindexTables() {
+    const tables = this.tables || [];
+    this.tableRefs = createTableRefIndex(tables);
+    const virtualNames = new Set();
+    for (const t of tables) if (t.virtual) virtualNames.add(t.name);
+    this.virtualNames = virtualNames;
+  }
+
+  addTable(table) {
+    this.tables.push(table);
+    this.tableRefs.add(table);
+    if (table.virtual) this.virtualNames.add(table.name);
+  }
+
+  ensureExternal(id, referrer) {
+    return ensureExternal(this.schema, id, referrer, this.tableRefs);
+  }
+}
+
+function applySqlText(schema, sql, file, dialect) {
+  const statements = splitStatements(sql, dialect);
   for (const st of statements) {
     try {
-      applyStatement(schema, st, file, d);
+      applyStatement(schema, st, file, dialect);
     } catch (e) {
       warn(schema, file, st.line, `could not read statement: ${e.message}`);
     }
   }
+}
+
+// Reuse the lookup through an ordered series of SQL inputs. Table identities
+// and membership must be changed through this reader for its lifetime.
+export function createSqlReader(schema, dialect) {
+  const d = dialect || schema.dialect || 'postgres';
+  if (dialect) schema.dialect = d;
+  const context = new SqlSchema(schema);
+  return (sql, file = null) => applySqlText(context, sql, file, d);
+}
+
+// Mutates and returns schema. Statements apply in order; a broken statement
+// gives one warning with file and line and the next statements still apply.
+export function applySql(schema, sql, { file = null, dialect } = {}) {
+  createSqlReader(schema, dialect)(sql, file);
   return schema;
 }
 

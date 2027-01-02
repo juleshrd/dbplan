@@ -207,9 +207,9 @@ export function resolveTableRef(schema, ref) {
   return resolveRefUsing(ref, (id) => findTable(schema, id));
 }
 
-// Finalize-only lookup state. Nothing is retained on the schema or module, so
-// later external mutations cannot inherit a stale index.
-function createTableRefIndex(tables) {
+// Operation-local lookup state. Appends update it in source order; callers
+// that remove or rename tables must rebuild it.
+export function createTableRefIndex(tables) {
   const exactIds = new Map();
   const caseInsensitiveIds = new Map();
   const bareNames = new Map();
@@ -224,6 +224,11 @@ function createTableRefIndex(tables) {
     else bareNames.set(lowerName, { table: t, count: 1 });
   }
 
+  function findBare(lowerName) {
+    const named = bareNames.get(lowerName);
+    return named && named.count === 1 ? named.table : null;
+  }
+
   function find(id) {
     if (id === null || id === undefined) return null;
     const exact = exactIds.get(id);
@@ -232,15 +237,11 @@ function createTableRefIndex(tables) {
     const lower = text.toLowerCase();
     const ci = caseInsensitiveIds.get(lower);
     if (ci) return ci;
-    if (!text.includes('.')) {
-      const named = bareNames.get(lower);
-      if (named && named.count === 1) return named.table;
-    }
-    return null;
+    return text.includes('.') ? null : findBare(lower);
   }
 
   for (const t of tables) add(t);
-  return { add, resolve: (ref) => resolveRefUsing(ref, find) };
+  return { add, find, findBare, resolve: (ref) => resolveRefUsing(ref, find) };
 }
 
 function createExternalTable(schema, refId, referrer) {
@@ -283,16 +284,9 @@ function insertExternal(schema, refId, referrer, index) {
 
 // Finds the table a reference points at, or adds an external stub for it.
 // Returns the table (existing or new), or null when the ref is empty.
-export function ensureExternal(schema, refId, referrer) {
+export function ensureExternal(schema, refId, referrer, index) {
   if (refId === null || refId === undefined || refId === '') return null;
-  const found = resolveTableRef(schema, refId);
-  if (found) return found;
-  return insertExternal(schema, refId, referrer);
-}
-
-function ensureExternalIndexed(schema, refId, referrer, index) {
-  if (refId === null || refId === undefined || refId === '') return null;
-  const found = index.resolve(refId);
+  const found = index ? index.resolve(refId) : resolveTableRef(schema, refId);
   if (found) return found;
   return insertExternal(schema, refId, referrer, index);
 }
@@ -343,7 +337,7 @@ export function finalize(schema) {
                 : [];
         }
       } else {
-        const stub = ensureExternalIndexed(schema, fk.refTable, t, tableRefs);
+        const stub = ensureExternal(schema, fk.refTable, t, tableRefs);
         if (stub) {
           fk.refTable = stub.id;
           if (!fk.refColumns || fk.refColumns.length === 0) fk.refColumns = ['id'];
@@ -357,7 +351,7 @@ export function finalize(schema) {
         if (target) {
           if (!idEq(target.id, t.id) && !deps.includes(target.id)) deps.push(target.id);
         } else {
-          const stub = ensureExternalIndexed(schema, d, t, tableRefs);
+          const stub = ensureExternal(schema, d, t, tableRefs);
           const id = stub ? stub.id : d;
           if (!deps.includes(id)) deps.push(id);
         }
